@@ -47,11 +47,13 @@ radio responses. No physical gateway/endpoint interoperability is claimed.
 ## Remaining boundaries
 
 - Maintainer agreement on adding another native protocol has not been obtained.
-- The export is based on the common ancestor, not a completed upstream rebase.
-  Integrate upstream SQLite transaction changes separately before requesting merge.
-- Rust 1.98.1 was used for recorded validation. Pinned 1.89.0/Nix CI, full UI lint,
-  distribution builds and a separately deployed REST gateway runtime remain
-  unverified by this preparation. Generated Go code compiles locally; this does
+- The branch contains current upstream `master` (`3f8dad84`), including the SQLite
+  `write_transaction!` change (#1065). All mioty read-then-write storage paths use
+  `write_transaction!` (BEGIN IMMEDIATE on SQLite). Rebase again if upstream moves.
+- With pinned Rust 1.89.0 and the CI environment (`RUST_MIN_STACK=8388608 TZ=UTC`),
+  SQLite `cargo test` (279 passed), `cargo fmt --check` and `cargo clippy` pass.
+  PostgreSQL on 1.89.0, the Nix shell itself, full UI lint, distribution builds
+  and a separately deployed REST gateway runtime remain unverified. Generated Go code compiles locally; this does
   not validate every downstream language package or REST consumer.
 - OTA attach/detach authentication, PFS, agnosticity, optional subchannels,
   arbitrary pending-operation crash resume and physical interoperability are

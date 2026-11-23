@@ -1,5 +1,13 @@
 # Handover: Native Mioty support in ChirpStack
 
+## ข้อ 2 (upstream SQLite transaction) — 23 พฤศจิกายน 2026
+
+- branch มี upstream/master ล่าสุด (`3f8dad84`) แล้ว รวม commit `62b1eb99` (#1065, `write_transaction!` / BEGIN IMMEDIATE); `git log` ไม่มี upstream commit ค้าง
+- storage ของ mioty (`mioty.rs`, `mioty_rf.rs`, `mioty_session.rs`, device/gateway) ใช้ `write_transaction!` ครบ; `.transaction(` ที่เหลือเป็นโค้ด upstream เดิมทั้งหมด
+- ตรวจบน WSL ด้วย Rust 1.89.0 (pinned) + env แบบ CI `RUST_MIN_STACK=8388608 TZ=UTC`: SQLite `cargo test` 279/279 ผ่าน, `fmt --check` ผ่าน, `clippy --no-deps` ผ่าน (มี warning เดิม); log อยู่ที่ `~/chirpstack-validation/item2-*.log`
+- หมายเหตุ: ถ้าไม่ตั้ง `RUST_MIN_STACK` test `mioty::wire::...deeply_nested_payloads...` จะ stack overflow และไม่ตั้ง `TZ=UTC` `codec::js::test_decode` จะ fail — เป็นเรื่อง env ไม่ใช่ bug
+- ยังเหลือของข้อ 3: PostgreSQL บน 1.89.0 และรันใน nix-shell จริง
+
 ## เตรียม upstream PR ข้อ 4/5/6 — 12 พฤศจิกายน 2026
 
 - จัดเอกสารหลักใหม่เป็นภาษาอังกฤษสำหรับผู้ใช้/reviewer; handover, session history, JSON reports เก่า และภาพเดโม 14 ไฟล์ยังเก็บไว้ใน workspace แต่ถูกแยกออกจาก export
