@@ -12,19 +12,32 @@
   width: 100%;
 }
 
+.layout-header .header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+}
+
+.layout-header .header-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .layout-header .logo {
-  float: left;
-  margin-top: 16px;
+  display: block;
   height: 32px;
 }
 
 .layout-header .actions {
-  float: right;
+  display: flex;
+  align-items: center;
 }
 
 .layout-header .actions > div {
-  display: inline;
   padding-left: 24px;
+  line-height: normal;
 }
 
 .layout-menu {
@@ -138,4 +151,110 @@ pre {
 
 .css-var-root.ant-btn {
   --ant-button-padding-inline-sm: 12px !important;
+}
+
+/*
+ * Mobile / tablet (iOS + Android browsers and the installed PWA).
+ * Below antd's "lg" breakpoint the side menu becomes a drawer (see App.tsx).
+ */
+.mobile-nav-drawer .tenant-select {
+  margin-left: 24px;
+  margin-bottom: 12px;
+  width: 252px;
+}
+
+.mobile-nav-drawer .version {
+  display: block;
+  margin-left: 24px;
+  margin-top: 12px;
+}
+
+@media (max-width: 991.98px) {
+  .layout,
+  .layout.layout-mobile {
+    margin-left: 0;
+  }
+
+  .layout-header.ant-layout-header {
+    padding-inline: 8px 12px;
+  }
+
+  .layout-header .menu-toggle {
+    margin-right: 4px;
+  }
+
+  .layout-header .logo {
+    height: 24px;
+  }
+
+  .layout-header .actions > div {
+    padding-left: 8px;
+  }
+
+  .layout-header .mobile-search {
+    position: fixed;
+    top: 64px;
+    left: 0;
+    right: 0;
+    padding: 8px 12px;
+    background: #ffffff;
+    box-shadow: 0px 4px 8px -4px #ccc;
+  }
+
+  /* Wide tables scroll horizontally instead of stretching the page. */
+  .layout-content .ant-table-content,
+  .ant-drawer .ant-table-content {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .layout-content .ant-descriptions-view {
+    overflow-x: auto;
+  }
+
+  .layout-content .page-header-extra .ant-space {
+    flex-wrap: wrap;
+  }
+
+  /* Content drawers (e.g. log/event details) use the full screen width. */
+  .ant-drawer:not(.mobile-nav-drawer) .ant-drawer-content-wrapper {
+    width: 100% !important;
+    max-width: 100vw;
+  }
+
+  .ant-modal {
+    max-width: calc(100vw - 24px);
+  }
+
+  .CodeMirror {
+    height: 400px;
+  }
+}
+
+@media (max-width: 575.98px) {
+  /* Grid columns stack on phones; form rows keep antd's own handling. */
+  .layout-content .ant-row:not(.ant-form-item-row) > .ant-col {
+    flex: 0 0 100%;
+    max-width: 100%;
+  }
+
+  .layout-content .page-header-extra {
+    flex: 0 0 100%;
+  }
+
+  .layout-content .ant-card-head-wrapper {
+    flex-wrap: wrap;
+  }
+
+  .layout-content .ant-tabs-nav {
+    margin-bottom: 8px;
+  }
+
+  .layout-header .logo {
+    height: 20px;
+  }
+
+  .integration-card .ant-card-meta-description {
+    min-height: 0;
+  }
 }
