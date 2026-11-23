@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { Button, Dropdown, Input, AutoComplete } from "antd";
-import { UserOutlined, DownOutlined, QuestionOutlined } from "@ant-design/icons";
+import { UserOutlined, DownOutlined, QuestionOutlined, MenuOutlined, SearchOutlined } from "@ant-design/icons";
 
 import type { User } from "@chirpstack/chirpstack-api-grpc-web/api/user_pb";
 import type { SettingsResponse, GlobalSearchResponse } from "@chirpstack/chirpstack-api-grpc-web/api/internal_pb";
@@ -22,11 +22,19 @@ const renderItem = (title: string, url: string) => ({
   label: <Link to={url}>{title}</Link>,
 });
 
-function Header({ user }: { user: User }) {
+interface IProps {
+  user: User;
+  isMobile?: boolean;
+  onMenuToggle?: () => void;
+}
+
+function Header({ user, isMobile = false, onMenuToggle }: IProps) {
   const navigate = useNavigate();
 
   const [settings, setSettings] = useState<SettingsResponse | undefined>(undefined);
   const [searchResult, setSearchResult] = useState<GlobalSearchResponse | undefined>(undefined);
+  const [searchToggled, setSearchOpen] = useState<boolean>(false);
+  const searchOpen = isMobile && searchToggled;
 
   useEffect(() => {
     InternalStore.settings((resp: SettingsResponse) => {
@@ -50,7 +58,8 @@ function Header({ user }: { user: User }) {
 
   const onSelect = (_: unknown, _option: unknown) => {
     const option = _option as ReturnType<typeof renderItem>;
-    navigate(option.url);
+    setSearchOpen(false);
+    void navigate(option.url);
   };
 
   const onLogout = () => {
@@ -71,7 +80,7 @@ function Header({ user }: { user: User }) {
       });
     } else {
       SessionStore.logout(true, () => {
-        navigate("/login");
+        void navigate("/login");
       });
     }
   };
@@ -84,6 +93,11 @@ function Header({ user }: { user: User }) {
   const oAuth2Enabled = settings.getOauth2()!.getEnabled();
 
   const menu: MenuProps = { items: [] };
+
+  if (isMobile) {
+    // The e-mail address does not fit in the header on small screens.
+    menu.items!.push({ key: "email", label: user.getEmail(), disabled: true }, { type: "divider" });
+  }
 
   if (!(oidcEnabled || oAuth2Enabled)) {
     menu.items!.push({
@@ -151,35 +165,64 @@ function Header({ user }: { user: User }) {
     }
   }
 
+  const search = (
+    <AutoComplete
+      classNames={{ popup: { root: "search-dropdown" } }}
+      popupMatchSelectWidth={isMobile ? true : 500}
+      options={options}
+      showSearch={{ onSearch }}
+      onSelect={onSelect}
+      style={{ width: isMobile ? "100%" : 500, lineHeight: "32px" }}
+    >
+      <Input.Search size="medium" placeholder="Search..." autoFocus={isMobile} />
+    </AutoComplete>
+  );
+
   return (
-    <div>
-      <img className="logo" alt="ChirpStack" src="/logo.png" />
+    <div className="header-bar">
+      <div className="header-left">
+        {isMobile && (
+          <Button
+            type="text"
+            className="menu-toggle"
+            aria-label="Open navigation"
+            icon={<MenuOutlined />}
+            onClick={onMenuToggle}
+          />
+        )}
+        <img className="logo" alt="ChirpStack" src="/logo.png" />
+      </div>
       <div className="actions">
-        <div className="search">
-          <AutoComplete
-            classNames={{ popup: { root: "search-dropdown" } }}
-            popupMatchSelectWidth={500}
-            options={options}
-            onSearch={onSearch}
-            onSelect={onSelect}
-            style={{ width: 500, lineHeight: "32px" }}
-          >
-            <Input.Search size="medium" placeholder="Search..." />
-          </AutoComplete>
-        </div>
+        {isMobile ? (
+          <div className="search">
+            <Button
+              aria-label="Search"
+              type={searchOpen ? "primary" : "default"}
+              icon={<SearchOutlined />}
+              onClick={() => setSearchOpen(open => !open)}
+            />
+          </div>
+        ) : (
+          <div className="search">{search}</div>
+        )}
         <div className="help">
           <a href="https://www.chirpstack.io" target="_blank" rel="noreferrer">
-            <Button icon={<QuestionOutlined />} />
+            <Button aria-label="Help" icon={<QuestionOutlined />} />
           </a>
         </div>
         <div className="user">
           <Dropdown menu={menu} placement="bottomRight" trigger={["click"]}>
-            <Button type="primary" icon={<UserOutlined />}>
-              {user.getEmail()} <DownOutlined />
-            </Button>
+            {isMobile ? (
+              <Button type="primary" aria-label="Account" icon={<UserOutlined />} />
+            ) : (
+              <Button type="primary" icon={<UserOutlined />}>
+                {user.getEmail()} <DownOutlined />
+              </Button>
+            )}
           </Dropdown>
         </div>
       </div>
+      {isMobile && searchOpen && <div className="mobile-search">{search}</div>}
     </div>
   );
 }

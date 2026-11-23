@@ -21,3 +21,13 @@ root.render(
     <App />
   </React.StrictMode>,
 );
+
+// Installable PWA (Add to Home Screen on iOS / Android). Only in production
+// builds, so the Vite dev server is never served from a stale cache.
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+      // A missing service worker only disables offline/installed mode.
+    });
+  });
+}

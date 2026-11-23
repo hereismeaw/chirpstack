@@ -2,11 +2,12 @@ import { useState, useEffect } from "react";
 import { Link } from "react-router";
 
 import { format } from "date-fns";
-import { Space, Breadcrumb, Button, Badge, MenuProps, Modal, TreeSelect, TreeSelectProps, Dropdown } from "antd";
+import type { MenuProps, TreeSelectProps } from "antd";
+import { Space, Breadcrumb, Button, Badge, Modal, TreeSelect, Dropdown } from "antd";
 import type { ColumnsType } from "antd/es/table";
 
 import type { ListGatewaysResponse, GatewayListItem } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
-import { ListGatewaysRequest, GatewayState } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+import { ListGatewaysRequest, GatewayState, GatewayType } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 import type {
   ListMulticastGroupsResponse,
   MulticastGroupListItem,
@@ -33,6 +34,8 @@ import FuotaStore from "../../stores/FuotaStore";
 import Admin from "../../components/Admin";
 import { useTitle } from "../helpers";
 import PageHeader from "../../components/PageHeader";
+import ProtocolTag from "../../components/ProtocolTag";
+import { gatewayProtocol } from "../../lib/protocol";
 
 interface IProps {
   tenant: Tenant;
@@ -46,7 +49,7 @@ function ListGateways(props: IProps) {
   const [fuotaModalVisible, setFuotaModalVisible] = useState<boolean>(false);
   const [mgSelected, setMgSelected] = useState<string>("");
   const [fuotaDeploymentSelected, setFuotaDeploymentSelected] = useState<string>("");
-  useTitle("Tenants", props.tenant.getName(), "Gateways");
+  useTitle("Tenants", props.tenant.getName(), "Gateways / Base Stations");
 
   const columns: ColumnsType<GatewayListItem.AsObject> = [
     {
@@ -79,7 +82,7 @@ function ListGateways(props: IProps) {
       sorter: true,
     },
     {
-      title: "Gateway ID",
+      title: "Gateway ID / Base Station EUI",
       dataIndex: "gatewayId",
       key: "gatewayId",
       width: 250,
@@ -87,6 +90,18 @@ function ListGateways(props: IProps) {
         <Link to={`/tenants/${props.tenant.getId()}/gateways/${record.gatewayId}`}>{text}</Link>
       ),
       sorter: true,
+    },
+    {
+      title: "Technology",
+      dataIndex: "gatewayType",
+      key: "gatewayType",
+      width: 140,
+      render: (value: GatewayType) => <ProtocolTag protocol={gatewayProtocol(value)} />,
+      filterMultiple: false,
+      filters: [
+        { text: "LoRaWAN", value: GatewayType.LORAWAN },
+        { text: "mioty", value: GatewayType.MIOTY },
+      ],
     },
     {
       title: "Name",
@@ -138,7 +153,7 @@ function ListGateways(props: IProps) {
       interface McGrouped {
         [key: string]: MulticastGroupListItem[];
       }
-      let mgGrouped: McGrouped = {};
+      const mgGrouped: McGrouped = {};
 
       for (const mg of resp.getResultList()) {
         if (mgGrouped[mg.getApplicationName()]) {
@@ -148,7 +163,7 @@ function ListGateways(props: IProps) {
         }
       }
 
-      let mgGroups: TreeSelectProps["treeData"] = [];
+      const mgGroups: TreeSelectProps["treeData"] = [];
       const sortedKeys = Object.keys(mgGrouped).sort();
       sortedKeys.forEach(key => {
         mgGroups.push({
@@ -174,7 +189,7 @@ function ListGateways(props: IProps) {
       interface FuotaGrouped {
         [key: string]: FuotaDeploymentListItem[];
       }
-      let fuotaGrouped: FuotaGrouped = {};
+      const fuotaGrouped: FuotaGrouped = {};
 
       for (const fd of resp.getResultList()) {
         if (fuotaGrouped[fd.getApplicationName()]) {
@@ -184,7 +199,7 @@ function ListGateways(props: IProps) {
         }
       }
 
-      let fuotaDeployments: TreeSelectProps["treeData"] = [];
+      const fuotaDeployments: TreeSelectProps["treeData"] = [];
       const sortedKeys = Object.keys(fuotaGrouped).sort();
       sortedKeys.forEach(key => {
         fuotaDeployments.push({
@@ -207,7 +222,7 @@ function ListGateways(props: IProps) {
   const getPage = (
     limit: number,
     offset: number,
-    _filters: object,
+    filters: object,
     orderBy: string | void,
     orderByDesc: boolean | void,
     callbackFunc: GetPageCallbackFunc,
@@ -229,6 +244,12 @@ function ListGateways(props: IProps) {
     req.setOffset(offset);
     req.setOrderBy(getOrderBy(orderBy));
     req.setOrderByDesc(orderByDesc || false);
+
+    // Technology filter (server-side). No selection lists both technologies.
+    const typeFilter = (filters as { gatewayType?: GatewayType[] | null }).gatewayType;
+    if (Array.isArray(typeFilter) && typeFilter.length > 0) {
+      req.setGatewayType(typeFilter[0]);
+    }
 
     GatewayStore.list(req, (resp: ListGatewaysResponse) => {
       const obj = resp.toObject();
@@ -283,7 +304,7 @@ function ListGateways(props: IProps) {
             style={{ width: "100%" }}
             placeholder="Select multicast-group"
             treeData={multicastGroups}
-            onChange={v => setMgSelected(v)}
+            onChange={(v: string) => setMgSelected(v)}
             treeDefaultExpandAll
           />
         </Space>
@@ -300,19 +321,19 @@ function ListGateways(props: IProps) {
             style={{ width: "100%" }}
             placeholder="Select FUOTA deployment"
             treeData={fuotaDeployments}
-            onChange={v => setFuotaDeploymentSelected(v)}
+            onChange={(v: string) => setFuotaDeploymentSelected(v)}
             treeDefaultExpandAll
           />
         </Space>
       </Modal>
       <PageHeader
-        title="Gateways"
+        title="Gateways / Base Stations"
         breadcrumbRender={() => (
           <Breadcrumb
             items={[
               { title: "Tenants" },
               { title: <Link to={`/tenants/${props.tenant.getId()}`}>{props.tenant.getName()}</Link> },
-              { title: "Gateways" },
+              { title: "Gateways / Base Stations" },
             ]}
           />
         )}
@@ -320,7 +341,7 @@ function ListGateways(props: IProps) {
           <Admin tenantId={props.tenant.getId()} isGatewayAdmin key="add-gateway">
             <Space orientation="horizontal" style={{ float: "right" }}>
               <Button type="primary">
-                <Link to={`/tenants/${props.tenant.getId()}/gateways/create`}>Add gateway</Link>
+                <Link to={`/tenants/${props.tenant.getId()}/gateways/create`}>Add gateway / Base Station</Link>
               </Button>
               <Dropdown placement="bottomRight" menu={menu} trigger={["click"]} disabled={selectedRowIds.length === 0}>
                 <Button>Selected gateways</Button>

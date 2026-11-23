@@ -1,23 +1,22 @@
 import { Children, useState } from "react";
 
-import { Form, Input, Row, Col, Button, Tabs, Switch, Modal, Space, notification } from "antd";
+import { Form, Input, Row, Col, Button, Tabs, Switch, Modal, Space, notification, Select } from "antd";
 import type { TabsProps } from "antd/lib";
 import { MinusCircleOutlined, PlusOutlined } from "@ant-design/icons";
 import { Scanner } from "@yudiel/react-qr-scanner";
 import type { IDetectedBarcode } from "@yudiel/react-qr-scanner";
 
 import { GetDeviceProfileByProfileIdRequest } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
-import {
-  GetDeviceProfileByProfileIdResponse,
-  DeviceProfile,
-} from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
+import type { GetDeviceProfileByProfileIdResponse } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
+import { DeviceProfile } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
 import type { Tenant } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
-import { Device } from "@chirpstack/chirpstack-api-grpc-web/api/device_pb";
+import { Device, DeviceType, MiotyDevice } from "@chirpstack/chirpstack-api-grpc-web/api/device_pb";
 
 import { onFinishFailed } from "../helpers";
 import EuiInput from "../../components/EuiInput";
 import DeviceProfileSelect from "../../components/DeviceProfileSelect";
 import DeviceProfileStore from "../../stores/DeviceProfileStore";
+import MiotyDeviceFields, { DEFAULT_MIOTY_VALUES } from "./MiotyDeviceFields";
 
 interface IProps {
   tenant: Tenant;
@@ -29,6 +28,8 @@ interface IProps {
 
 function DeviceForm(props: IProps) {
   const [form] = Form.useForm();
+  const deviceType = Form.useWatch<DeviceType | undefined>("deviceType", form) ?? props.initialValues.getDeviceType();
+  const isMioty = deviceType === DeviceType.MIOTY_DEVICE;
   const [showScanner, setShowScanner] = useState(false);
   const [deviceProfileId, setDeviceProfileId] = useState<string | null>(null);
 
@@ -40,10 +41,29 @@ function DeviceForm(props: IProps) {
     d.setName(v.name);
     d.setDescription(v.description);
     d.setDevEui(v.devEui);
+    d.setDeviceType(v.deviceType);
+    if (v.deviceType === DeviceType.MIOTY_DEVICE && v.mioty) {
+      const settings = new MiotyDevice();
+      settings.setEpClass(v.mioty.epClass);
+      settings.setShortAddress(v.mioty.shortAddress);
+      settings.setNetworkKey(v.mioty.networkKey || "");
+      settings.setApplicationKey(v.mioty.applicationKey || "");
+      settings.setPreAttach(v.mioty.preAttach);
+      settings.setApplicationCrypto(v.mioty.applicationCrypto);
+      settings.setDualChannel(!!v.mioty.dualChannel);
+      settings.setWideCarrierOffset(!!v.mioty.wideCarrierOffset);
+      // Downlink options only exist for bidirectional (Class A) End Points.
+      const bidirectional = v.mioty.epClass === "A";
+      settings.setRepetition(bidirectional && !!v.mioty.repetition);
+      settings.setLongBlockDistance(bidirectional && !!v.mioty.longBlockDistance);
+      d.setMioty(settings);
+    }
     d.setDeviceProfileId(v.deviceProfileId[v.deviceProfileId.length - 1]);
     d.setIsDisabled(v.isDisabled);
-    d.setSkipFcntCheck(v.skipFcntCheck);
-    d.setJoinEui(v.joinEui);
+    if (v.deviceType === DeviceType.LORAWAN_DEVICE) {
+      d.setSkipFcntCheck(v.skipFcntCheck);
+      d.setJoinEui(v.joinEui);
+    }
 
     // tags
     for (const elm of v.tagsMap) {
@@ -58,10 +78,10 @@ function DeviceForm(props: IProps) {
     props.onFinish(d);
   };
 
-  const onScannerError = (e: any) => {
+  const onScannerError = (e: unknown) => {
     notification.error({
-      message: "Error",
-      description: e,
+      title: "Error",
+      description: e instanceof Error ? e.message : String(e),
       duration: 3,
     });
   };
@@ -76,7 +96,7 @@ function DeviceForm(props: IProps) {
     const barcodeBits = barcode.split(":");
     if (!barcode.startsWith("LW:D0") || barcodeBits.length < 5) {
       notification.error({
-        message: "Error",
+        title: "Error",
         description: "Invalid QR code",
         duration: 3,
       });
@@ -106,6 +126,22 @@ function DeviceForm(props: IProps) {
       label: "Device",
       children: (
         <>
+          <Form.Item
+            label="Technology"
+            name="deviceType"
+            tooltip="The radio technology of the device. It cannot be changed after the device has been created."
+            rules={[{ required: true, message: "Please select a technology!" }]}
+          >
+            <Select
+              aria-label="Technology"
+              disabled={props.update || props.disabled}
+              options={[
+                { value: DeviceType.LORAWAN_DEVICE, label: "LoRaWAN device" },
+                { value: DeviceType.MIOTY_DEVICE, label: "mioty End Point" },
+              ]}
+            />
+          </Form.Item>
+          {isMioty && <MiotyDeviceFields update={props.update} disabled={props.disabled} />}
           <Form.Item label="Name" name="name" rules={[{ required: true, message: "Please enter a name!" }]}>
             <Input disabled={props.disabled} />
           </Form.Item>
@@ -114,15 +150,22 @@ function DeviceForm(props: IProps) {
           </Form.Item>
           <Row gutter={24}>
             <Col span={12}>
-              <EuiInput label="Device EUI (EUI64)" name="devEui" disabled={props.update} required />
+              <EuiInput
+                label={isMioty ? "End Point EUI (EUI64)" : "Device EUI (EUI64)"}
+                name="devEui"
+                disabled={props.update}
+                required
+              />
             </Col>
             <Col span={12}>
-              <EuiInput
-                label="Join EUI (EUI64)"
-                name="joinEui"
-                tooltip="The Join EUI will be automatically set / updated on OTAA. However, in some cases this field must be configured before OTAA (e.g. OTAA using a Relay)."
-                disabled={props.disabled}
-              />
+              {!isMioty && (
+                <EuiInput
+                  label="Join EUI (EUI64)"
+                  name="joinEui"
+                  tooltip="The Join EUI will be automatically set / updated on OTAA. However, in some cases this field must be configured before OTAA (e.g. OTAA using a Relay)."
+                  disabled={props.disabled}
+                />
+              )}
             </Col>
           </Row>
           <DeviceProfileSelect
@@ -132,6 +175,12 @@ function DeviceForm(props: IProps) {
             required
             tenant={props.tenant}
             disabled={props.disabled}
+            protocol={isMioty ? "mioty" : "lorawan"}
+            tooltip={
+              isMioty
+                ? "Supplies the payload codec, measurements and tags of this End Point. LoRaWAN settings of the profile are not used."
+                : undefined
+            }
           />
           <Row gutter={24}>
             <Col span={12}>
@@ -146,6 +195,7 @@ function DeviceForm(props: IProps) {
             </Col>
             <Col span={12}>
               <Form.Item
+                hidden={isMioty}
                 label="Disable frame-counter validation"
                 name="skipFcntCheck"
                 valuePropName="checked"
@@ -243,7 +293,10 @@ function DeviceForm(props: IProps) {
   return (
     <Form
       layout="vertical"
-      initialValues={props.initialValues.toObject()}
+      initialValues={{
+        ...props.initialValues.toObject(),
+        mioty: props.initialValues.getMioty()?.toObject() || DEFAULT_MIOTY_VALUES,
+      }}
       onFinish={onFinish}
       onFinishFailed={onFinishFailed}
       form={form}
@@ -261,9 +314,12 @@ function DeviceForm(props: IProps) {
       <Tabs
         items={tabItems}
         tabBarExtraContent={
-          <Button type="primary" disabled={props.update} onClick={() => setShowScanner(true)}>
-            Scan QR-code
-          </Button>
+          // The QR-code format (LW:D0:...) is defined for LoRaWAN devices only.
+          !isMioty && (
+            <Button type="primary" disabled={props.update} onClick={() => setShowScanner(true)}>
+              Scan QR-code
+            </Button>
+          )
         }
       />
       <Form.Item>

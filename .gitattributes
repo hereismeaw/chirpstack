@@ -1,2 +1,5 @@
 api/** linguist-vendored
 api/proto/** linguist-detectable
+
+# Shell scripts are executed inside Linux containers (e.g. Postgres initdb).
+*.sh text eol=lf

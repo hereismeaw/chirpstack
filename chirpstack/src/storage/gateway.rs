@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use diesel::{dsl, prelude::*};
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::RunQueryDsl;
 use tracing::info;
 use uuid::Uuid;
 
@@ -32,10 +32,14 @@ pub struct Gateway {
     pub tags: fields::KeyValue,
     pub properties: fields::KeyValue,
     pub downlink_priority: i16,
+    pub gateway_type: i16,
 }
 
 impl Gateway {
     fn validate(&self) -> Result<(), Error> {
+        if ![0, 1].contains(&self.gateway_type) {
+            return Err(Error::Validation("invalid gateway_type".into()));
+        }
         if self.name.is_empty() {
             return Err(Error::Validation("name is not set".into()));
         }
@@ -68,6 +72,7 @@ impl Default for Gateway {
             tags: fields::KeyValue::new(HashMap::new()),
             properties: fields::KeyValue::new(HashMap::new()),
             downlink_priority: 10,
+            gateway_type: 0,
         }
     }
 }
@@ -98,6 +103,7 @@ pub struct GatewayListItem {
     pub properties: fields::KeyValue,
     pub stats_interval_secs: i32,
     pub downlink_priority: i16,
+    pub gateway_type: i16,
 }
 
 #[derive(Queryable, PartialEq, Debug)]
@@ -117,6 +123,7 @@ pub struct Filters {
     pub tenant_id: Option<Uuid>,
     pub multicast_group_id: Option<Uuid>,
     pub search: Option<String>,
+    pub gateway_type: Option<i16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -190,40 +197,39 @@ pub struct RelayGatewayListItem {
 pub async fn create(gw: Gateway) -> Result<Gateway, Error> {
     gw.validate()?;
     let mut c = get_async_db_conn().await?;
-    let gw: Gateway = c
-        .transaction::<Gateway, Error, _>(async |c| {
-            let query = tenant::dsl::tenant.find(&gw.tenant_id);
-            // use for_update to lock the tenant.
-            #[cfg(feature = "postgres")]
-            let query = query.for_update();
-            let t: super::tenant::Tenant = query
-                .get_result(c)
-                .await
-                .map_err(|e| Error::from_diesel(e, gw.tenant_id.to_string()))?;
+    let gw: Gateway = write_transaction!(c, Gateway, async |c| {
+        let query = tenant::dsl::tenant.find(&gw.tenant_id);
+        // use for_update to lock the tenant.
+        #[cfg(feature = "postgres")]
+        let query = query.for_update();
+        let t: super::tenant::Tenant = query
+            .get_result(c)
+            .await
+            .map_err(|e| Error::from_diesel(e, gw.tenant_id.to_string()))?;
 
-            if !t.can_have_gateways {
-                return Err(Error::NotAllowed("Tenant can not have gateways".into()));
-            }
+        if !t.can_have_gateways {
+            return Err(Error::NotAllowed("Tenant can not have gateways".into()));
+        }
 
-            let gw_count: i64 = gateway::dsl::gateway
-                .select(dsl::count_star())
-                .filter(gateway::dsl::tenant_id.eq(&gw.tenant_id))
-                .first(c)
-                .await?;
+        let gw_count: i64 = gateway::dsl::gateway
+            .select(dsl::count_star())
+            .filter(gateway::dsl::tenant_id.eq(&gw.tenant_id))
+            .first(c)
+            .await?;
 
-            if t.max_gateway_count != 0 && gw_count as i32 >= t.max_gateway_count {
-                return Err(Error::NotAllowed(
-                    "Max number of gateways exceeded for tenant".into(),
-                ));
-            }
+        if t.max_gateway_count != 0 && gw_count as i32 >= t.max_gateway_count {
+            return Err(Error::NotAllowed(
+                "Max number of gateways exceeded for tenant".into(),
+            ));
+        }
 
-            diesel::insert_into(gateway::table)
-                .values(&gw)
-                .get_result(c)
-                .await
-                .map_err(|e| Error::from_diesel(e, gw.gateway_id.to_string()))
-        })
-        .await?;
+        diesel::insert_into(gateway::table)
+            .values(&gw)
+            .get_result(c)
+            .await
+            .map_err(|e| Error::from_diesel(e, gw.gateway_id.to_string()))
+    })
+    .await?;
     info!(
         gateway_id = %gw.gateway_id,
         "Gateway created"
@@ -301,6 +307,10 @@ pub async fn get_count(filters: &Filters) -> Result<i64, Error> {
         q = q.filter(gateway::dsl::tenant_id.eq(fields::Uuid::from(tenant_id)));
     }
 
+    if let Some(gateway_type) = filters.gateway_type {
+        q = q.filter(gateway::dsl::gateway_type.eq(gateway_type));
+    }
+
     if let Some(multicast_group_id) = &filters.multicast_group_id {
         q = q.filter(
             multicast_group_gateway::dsl::multicast_group_id
@@ -345,12 +355,17 @@ pub async fn list(
             gateway::properties,
             gateway::stats_interval_secs,
             gateway::downlink_priority,
+            gateway::gateway_type,
         ))
         .distinct()
         .into_boxed();
 
     if let Some(tenant_id) = &filters.tenant_id {
         q = q.filter(gateway::dsl::tenant_id.eq(fields::Uuid::from(tenant_id)));
+    }
+
+    if let Some(gateway_type) = filters.gateway_type {
+        q = q.filter(gateway::dsl::gateway_type.eq(gateway_type));
     }
 
     if let Some(search) = &filters.search {
@@ -430,6 +445,7 @@ pub async fn get_meta(gateway_id: &EUI64) -> Result<GatewayMeta, Error> {
             gateway::downlink_priority,
         ))
         .filter(gateway::dsl::gateway_id.eq(&gateway_id))
+        .filter(gateway::gateway_type.eq(0))
         .first(&mut get_async_db_conn().await?)
         .await
         .map_err(|e| Error::from_diesel(e, gateway_id.to_string()))?;
@@ -437,7 +453,10 @@ pub async fn get_meta(gateway_id: &EUI64) -> Result<GatewayMeta, Error> {
 }
 
 #[cfg(feature = "postgres")]
-pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCountsByState, Error> {
+pub async fn get_counts_by_state(
+    tenant_id: &Option<Uuid>,
+    gateway_type: Option<i16>,
+) -> Result<GatewayCountsByState, Error> {
     let counts: GatewayCountsByState = diesel::sql_query(r#"
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -446,13 +465,20 @@ pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCoun
         from
             gateway
         where
-            $1 is null or tenant_id = $1
-    "#).bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from)).get_result(&mut get_async_db_conn().await?).await?;
+            ($1 is null or tenant_id = $1)
+            and ($2 is null or gateway_type = $2)
+    "#)
+    .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from))
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(gateway_type)
+    .get_result(&mut get_async_db_conn().await?).await?;
     Ok(counts)
 }
 
 #[cfg(feature = "sqlite")]
-pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCountsByState, Error> {
+pub async fn get_counts_by_state(
+    tenant_id: &Option<Uuid>,
+    gateway_type: Option<i16>,
+) -> Result<GatewayCountsByState, Error> {
     let counts: GatewayCountsByState = diesel::sql_query(r#"
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -461,8 +487,12 @@ pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCoun
         from
             gateway
         where
-            ?1 is null or tenant_id = ?1
-    "#).bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from)).get_result(&mut get_async_db_conn().await?).await?;
+            (?1 is null or tenant_id = ?1)
+            and (?2 is null or gateway_type = ?2)
+    "#)
+    .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from))
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(gateway_type)
+    .get_result(&mut get_async_db_conn().await?).await?;
     Ok(counts)
 }
 
@@ -657,6 +687,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: None,
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,
@@ -670,6 +701,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: None,
                     search: Some("uup".into()),
+                    ..Default::default()
                 },
                 gws: vec![],
                 count: 0,
@@ -683,6 +715,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: None,
                     search: Some("upd".into()),
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,
@@ -696,6 +729,7 @@ pub mod test {
                     tenant_id: Some(gw.tenant_id.into()),
                     multicast_group_id: None,
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,
@@ -709,6 +743,7 @@ pub mod test {
                     tenant_id: Some(Uuid::new_v4()),
                     multicast_group_id: None,
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![],
                 count: 0,
@@ -722,6 +757,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: Some(mg.id.into()),
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,
@@ -735,6 +771,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: Some(Uuid::new_v4()),
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![],
                 count: 0,
@@ -748,6 +785,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: None,
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,
@@ -761,6 +799,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: None,
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,
@@ -774,6 +813,7 @@ pub mod test {
                     tenant_id: None,
                     multicast_group_id: None,
                     search: None,
+                    ..Default::default()
                 },
                 gws: vec![&gw],
                 count: 1,

@@ -121,6 +121,7 @@ pub struct Device {
     pub device_session: Option<fields::DeviceSession>,
     pub app_layer_params: fields::device::AppLayerParams,
     pub f_cnt_up: i64,
+    pub device_type: i16,
 }
 
 #[derive(AsChangeset, Debug, Clone, Default)]
@@ -199,6 +200,7 @@ impl Default for Device {
             device_session: None,
             app_layer_params: Default::default(),
             f_cnt_up: 0,
+            device_type: 0,
         }
     }
 }
@@ -217,6 +219,7 @@ pub struct DeviceListItem {
     pub external_power_source: bool,
     pub battery_level: Option<fields::BigDecimal>,
     pub tags: fields::KeyValue,
+    pub device_type: i16,
 }
 
 #[derive(Default, Clone)]
@@ -227,6 +230,7 @@ pub struct Filters {
     pub device_profile_id: Option<Uuid>,
     pub search: Option<String>,
     pub tags: HashMap<String, String>,
+    pub device_type: Option<i16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -255,38 +259,52 @@ pub struct DevicesDataRate {
 }
 
 pub async fn create(d: Device) -> Result<Device, Error> {
+    create_with_mioty(d, None).await
+}
+
+pub async fn create_with_mioty(
+    d: Device,
+    endpoint: Option<super::mioty::Endpoint>,
+) -> Result<Device, Error> {
+    d.validate()?;
     let mut c = get_async_db_conn().await?;
-    let d: Device = c
-        .transaction::<Device, Error, _>(async |c| {
-            let query = tenant::dsl::tenant
-                .select(tenant::all_columns)
-                .inner_join(application::table)
-                .filter(application::dsl::id.eq(&d.application_id));
-            // use for update to lock the tenant
-            #[cfg(feature = "postgres")]
-            let query = query.for_update();
-            let t: super::tenant::Tenant = query.first(c).await?;
+    let d: Device = write_transaction!(c, Device, async |c| {
+        let query = tenant::dsl::tenant
+            .select(tenant::all_columns)
+            .inner_join(application::table)
+            .filter(application::dsl::id.eq(&d.application_id));
+        // use for update to lock the tenant
+        #[cfg(feature = "postgres")]
+        let query = query.for_update();
+        let t: super::tenant::Tenant = query.first(c).await?;
 
-            let dev_count: i64 = device::dsl::device
-                .select(dsl::count_star())
-                .inner_join(application::table)
-                .filter(application::dsl::tenant_id.eq(&t.id))
-                .first(c)
+        let dev_count: i64 = device::dsl::device
+            .select(dsl::count_star())
+            .inner_join(application::table)
+            .filter(application::dsl::tenant_id.eq(&t.id))
+            .first(c)
+            .await?;
+
+        if t.max_device_count != 0 && dev_count as i32 >= t.max_device_count {
+            return Err(Error::NotAllowed(
+                "Max number of devices exceeded for tenant".into(),
+            ));
+        }
+
+        let created = diesel::insert_into(device::table)
+            .values(&d)
+            .get_result(c)
+            .await
+            .map_err(|e| Error::from_diesel(e, d.dev_eui.to_string()))?;
+        if let Some(endpoint) = endpoint {
+            diesel::insert_into(super::schema::mioty_device::table)
+                .values(&endpoint)
+                .execute(c)
                 .await?;
-
-            if t.max_device_count != 0 && dev_count as i32 >= t.max_device_count {
-                return Err(Error::NotAllowed(
-                    "Max number of devices exceeded for tenant".into(),
-                ));
-            }
-
-            diesel::insert_into(device::table)
-                .values(&d)
-                .get_result(c)
-                .await
-                .map_err(|e| Error::from_diesel(e, d.dev_eui.to_string()))
-        })
-        .await?;
+        }
+        Ok(created)
+    })
+    .await?;
     info!(dev_eui = %d.dev_eui, "Device created");
     Ok(d)
 }
@@ -337,6 +355,7 @@ pub async fn get_for_phypayload_and_incr_f_cnt_up(
                 .or(device::dsl::secondary_dev_addr.eq(&dev_addr)),
         )
         .filter(device::dsl::is_disabled.eq(false))
+        .filter(device::device_type.eq(0))
         .load(&mut get_async_db_conn().await?)
         .await?;
 
@@ -521,6 +540,7 @@ pub async fn get_for_phypayload(
                 .or(device::dsl::secondary_dev_addr.eq(&dev_addr)),
         )
         .filter(device::dsl::is_disabled.eq(false))
+        .filter(device::device_type.eq(0))
         .load(&mut get_async_db_conn().await?)
         .await?;
 
@@ -585,6 +605,13 @@ pub async fn get_for_phypayload(
 }
 
 pub async fn update(d: Device) -> Result<Device, Error> {
+    update_with_conn(d, &mut *get_async_db_conn().await?).await
+}
+
+pub(super) async fn update_with_conn(
+    d: Device,
+    conn: &mut super::DbConnection,
+) -> Result<Device, Error> {
     d.validate()?;
 
     let d: Device = diesel::update(device::dsl::device.find(&d.dev_eui))
@@ -601,7 +628,7 @@ pub async fn update(d: Device) -> Result<Device, Error> {
             device::join_eui.eq(&d.join_eui),
             device::app_layer_params.eq(&d.app_layer_params),
         ))
-        .get_result(&mut get_async_db_conn().await?)
+        .get_result(conn)
         .await
         .map_err(|e| Error::from_diesel(e, d.dev_eui.to_string()))?;
     info!(dev_eui = %d.dev_eui, "Device updated");
@@ -637,6 +664,10 @@ pub async fn get_count(filters: &Filters) -> Result<i64, Error> {
         .inner_join(application::table)
         .left_join(multicast_group_device::table)
         .into_boxed();
+
+    if let Some(device_type) = filters.device_type {
+        q = q.filter(device::device_type.eq(device_type));
+    }
 
     // Filter by user permissions
     if let Some(user_id) = &filters.user_id {
@@ -742,9 +773,14 @@ pub async fn list(
             device::external_power_source,
             device::battery_level,
             device::tags,
+            device::device_type,
         ))
         .distinct()
         .into_boxed();
+
+    if let Some(device_type) = filters.device_type {
+        q = q.filter(device::device_type.eq(device_type));
+    }
 
     // Filter by user permissions
     if let Some(user_id) = &filters.user_id {
@@ -870,7 +906,10 @@ pub async fn list(
 }
 
 #[cfg(feature = "postgres")]
-pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActiveInactive, Error> {
+pub async fn get_active_inactive(
+    tenant_id: &Option<Uuid>,
+    device_type: Option<i16>,
+) -> Result<DevicesActiveInactive, Error> {
     diesel::sql_query(r#"
         with device_active_inactive as (
             select
@@ -883,7 +922,8 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
             inner join application a
                 on d.application_id = a.id
             where
-                $1 is null or a.tenant_id = $1
+                ($1 is null or a.tenant_id = $1)
+                and ($2 is null or d.device_type = $2)
         )
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -893,12 +933,16 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
             device_active_inactive
     "#)
             .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from))
+            .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(device_type)
     .get_result(&mut get_async_db_conn().await?).await
     .map_err(|e| Error::from_diesel(e, "".into()))
 }
 
 #[cfg(feature = "sqlite")]
-pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActiveInactive, Error> {
+pub async fn get_active_inactive(
+    tenant_id: &Option<Uuid>,
+    device_type: Option<i16>,
+) -> Result<DevicesActiveInactive, Error> {
     diesel::sql_query(
         r#"
         with device_active_inactive as (
@@ -913,7 +957,8 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
             inner join application a
                 on d.application_id = a.id
             where
-                ?1 is null or a.tenant_id = ?1
+                (?1 is null or a.tenant_id = ?1)
+                and (?2 is null or d.device_type = ?2)
         )
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -926,12 +971,16 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
     .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(
         tenant_id.map(fields::Uuid::from),
     )
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(device_type)
     .get_result(&mut get_async_db_conn().await?)
     .await
     .map_err(|e| Error::from_diesel(e, "".into()))
 }
 
-pub async fn get_data_rates(tenant_id: &Option<Uuid>) -> Result<Vec<DevicesDataRate>, Error> {
+pub async fn get_data_rates(
+    tenant_id: &Option<Uuid>,
+    device_type: Option<i16>,
+) -> Result<Vec<DevicesDataRate>, Error> {
     let mut q = device::table
         .inner_join(application::table)
         .select((
@@ -944,6 +993,9 @@ pub async fn get_data_rates(tenant_id: &Option<Uuid>) -> Result<Vec<DevicesDataR
 
     if let Some(id) = &tenant_id {
         q = q.filter(application::tenant_id.eq(fields::Uuid::from(id)));
+    }
+    if let Some(device_type) = device_type {
+        q = q.filter(device::device_type.eq(device_type));
     }
 
     q.load(&mut get_async_db_conn().await?)
@@ -985,6 +1037,7 @@ pub async fn get_with_class_b_c_queue_items(limit: usize) -> Result<Vec<Device>>
                                 device d
                             where
                                 d.enabled_class in ('B', 'C')
+                                and d.device_type = 0
                                 and (d.scheduler_run_after is null or d.scheduler_run_after < ?2)
                                 and d.is_disabled = FALSE
                                 and exists (
@@ -1018,6 +1071,7 @@ pub async fn get_with_class_b_c_queue_items(limit: usize) -> Result<Vec<Device>>
                                 device d
                             where
                                 d.enabled_class in ('B', 'C')
+                                and d.device_type = 0
                                 and (d.scheduler_run_after is null or d.scheduler_run_after < $2)
                                 and d.is_disabled = false
                                 and exists (

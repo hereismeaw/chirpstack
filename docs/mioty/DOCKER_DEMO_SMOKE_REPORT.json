@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "checks": [
+    "HTTP index and production assets",
+    "Seeded admin login through API relay",
+    "Single tenant and shared application contain both LoRaWAN and mioty inventory",
+    "Persisted mioty profile and endpoint; write-only keys",
+    "Persisted TH920_925 receive-only policy and blockers",
+    "Service Center listener status and tenant inventory counts",
+    "Authorized Live Events stream through API relay",
+    "Two consecutive decoded MQTT uplinks through broker relay"
+  ],
+  "mqtt_counters": [
+    10,
+    11
+  ]
+}

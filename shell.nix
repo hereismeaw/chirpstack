@@ -17,6 +17,7 @@ pkgs.mkShell {
     pkgs.protoc-gen-grpc-web    # grpc-web api
     pkgs.nodejs                 # js api + ui
     pkgs.pnpm                   # ui
+    pkgs.python3                # native mioty network simulator regression tests
     pkgs.openssl
     pkgs.sqlite                 # sqlite binary + library for diesel
     pkgs.postgresql             # psql binary + library for diesel

@@ -21,7 +21,14 @@ import type {
   ListRelayGatewaysResponse,
   UpdateRelayGatewayRequest,
   DeleteRelayGatewayRequest,
+  GetMiotyRfConfigRequest,
+  GetMiotyRfConfigResponse,
+  UpdateMiotyRfConfigRequest,
+  GetMiotyServiceCenterRequest,
+  GetMiotyServiceCenterResponse,
 } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+
+import type { RpcError } from "grpc-web";
 
 import SessionStore from "./SessionStore";
 import { HandleError } from "./helpers";
@@ -42,7 +49,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Gateway created",
+        title: "Gateway created",
         duration: 3,
       });
 
@@ -69,7 +76,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Gateway updated",
+        title: "Gateway updated",
         duration: 3,
       });
 
@@ -85,7 +92,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Gateway deleted",
+        title: "Gateway deleted",
         duration: 3,
       });
 
@@ -173,7 +180,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Relay Gateway updated",
+        title: "Relay Gateway updated",
         duration: 3,
       });
 
@@ -189,7 +196,70 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Relay Gateway deleted",
+        title: "Relay Gateway deleted",
+        duration: 3,
+      });
+
+      callbackFunc();
+    });
+  };
+
+  // Desired mioty regional RF policy of a Base Station. The optional error
+  // callback lets a view render an inline error state (e.g. a backend that
+  // does not implement the RPC) in addition to the standard notification.
+  getMiotyRfConfig = (
+    req: GetMiotyRfConfigRequest,
+    callbackFunc: (resp: GetMiotyRfConfigResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.getMiotyRfConfig(req, SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        if (errorFunc) {
+          errorFunc(err);
+        }
+        return;
+      }
+
+      callbackFunc(resp);
+    });
+  };
+
+  // Read-only status of the native mioty Service Center for one tenant.
+  getMiotyServiceCenter = (
+    req: GetMiotyServiceCenterRequest,
+    callbackFunc: (resp: GetMiotyServiceCenterResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.getMiotyServiceCenter(req, SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        if (errorFunc) {
+          errorFunc(err);
+        }
+        return;
+      }
+
+      callbackFunc(resp);
+    });
+  };
+
+  updateMiotyRfConfig = (
+    req: UpdateMiotyRfConfigRequest,
+    callbackFunc: () => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.updateMiotyRfConfig(req, SessionStore.getMetadata(), err => {
+      if (err !== null) {
+        HandleError(err);
+        if (errorFunc) {
+          errorFunc(err);
+        }
+        return;
+      }
+
+      notification.success({
+        title: "RF policy updated",
         duration: 3,
       });
 

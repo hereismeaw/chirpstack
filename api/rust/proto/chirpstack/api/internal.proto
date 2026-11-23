@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package api;
 
+import "api/device.proto";
+import "api/gateway.proto";
 import "api/user.proto";
 import "common/common.proto";
 import "google/protobuf/empty.proto";
@@ -322,6 +324,9 @@ message OAuth2LoginResponse {
 message GetDevicesSummaryRequest {
   // Tenant ID (UUID).
   string tenant_id = 1;
+
+  // Optional technology filter. When absent, devices of all technologies are counted.
+  optional DeviceType device_type = 2;
 }
 
 message GetDevicesSummaryResponse {
@@ -342,6 +347,9 @@ message GetDevicesSummaryResponse {
 message GetGatewaysSummaryRequest {
   // Tenant ID (UUID).
   string tenant_id = 1;
+
+  // Optional technology filter. When absent, gateways of all technologies are counted.
+  optional GatewayType gateway_type = 2;
 }
 
 message GetGatewaysSummaryResponse {

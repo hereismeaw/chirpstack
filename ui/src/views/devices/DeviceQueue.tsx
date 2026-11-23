@@ -4,7 +4,7 @@ import { Struct } from "google-protobuf/google/protobuf/struct_pb";
 import { format } from "date-fns";
 import { Timestamp } from "google-protobuf/google/protobuf/timestamp_pb";
 
-import { Switch, notification } from "antd";
+import { Alert, Switch, notification } from "antd";
 import type { DatePickerProps } from "antd";
 import { Button, Tabs, Space, Card, Row, Form, Input, InputNumber, Popconfirm, DatePicker } from "antd";
 import type { TabsProps } from "antd/lib";
@@ -18,6 +18,7 @@ import {
   GetDeviceQueueItemsRequest,
   FlushDeviceQueueRequest,
   DeviceQueueItem,
+  DeviceType,
 } from "@chirpstack/chirpstack-api-grpc-web/api/device_pb";
 
 import { onFinishFailed } from "../helpers";
@@ -42,6 +43,11 @@ interface FormRules {
 }
 
 function DeviceQueue(props: IProps) {
+  const isMioty = props.device.getDeviceType() === DeviceType.MIOTY_DEVICE;
+  // Capability of the End Point class as stored by the server (Device.mioty.ep_class).
+  const miotyClass = props.device.getMioty()?.getEpClass();
+  const miotyDownlinkSupported = isMioty && miotyClass === "A";
+  const canEnqueue = !isMioty || miotyDownlinkSupported;
   const [refreshCounter, setRefreshCounter] = useState<number>(0);
   const [isEncrypted, setIsEncrypted] = useState<boolean>(false);
   const [form] = Form.useForm<FormRules>();
@@ -170,10 +176,10 @@ function DeviceQueue(props: IProps) {
     const item = new DeviceQueueItem();
 
     item.setDevEui(props.device.getDevEui());
-    item.setFPort(values.fPort);
-    item.setConfirmed(values.confirmed);
-    item.setIsEncrypted(values.isEncrypted);
-    item.setFCntDown(values.fCntDown);
+    item.setFPort(isMioty ? 0 : values.fPort);
+    item.setConfirmed(isMioty ? false : values.confirmed);
+    item.setIsEncrypted(isMioty ? false : values.isEncrypted);
+    item.setFCntDown(isMioty ? 0 : values.fCntDown);
 
     if (values.expiresAt !== null && values.expiresAt !== undefined && !Array.isArray(values.expiresAt)) {
       item.setExpiresAt(Timestamp.fromDate(values.expiresAt.toDate()));
@@ -189,14 +195,15 @@ function DeviceQueue(props: IProps) {
 
     if (values.json !== undefined) {
       try {
-        const obj = JSON.parse(values.json);
+        // Struct.fromJavaScript validates the shape and throws on non-objects.
+        const obj = JSON.parse(values.json) as Parameters<typeof Struct.fromJavaScript>[0];
         const struct = Struct.fromJavaScript(obj);
 
         item.setObject(struct);
       } catch (err) {
         if (err instanceof Error) {
           notification.error({
-            message: "Error",
+            title: "Error",
             description: err.message,
             duration: 3,
           });
@@ -218,7 +225,19 @@ function DeviceQueue(props: IProps) {
       key: "1",
       label: "HEX",
       children: (
-        <Form.Item name="hex">
+        <Form.Item
+          name="hex"
+          rules={
+            isMioty
+              ? [
+                  {
+                    pattern: /^(?:[0-9a-fA-F]{2})*$/,
+                    message: "Enter an even number of hexadecimal characters.",
+                  },
+                ]
+              : undefined
+          }
+        >
           <Input />
         </Form.Item>
       ),
@@ -241,54 +260,91 @@ function DeviceQueue(props: IProps) {
 
   return (
     <Space orientation="vertical" style={{ width: "100%" }} size="large">
-      <Card title="Enqueue">
-        <Form
-          layout="horizontal"
-          onFinish={onEnqueue}
-          onFinishFailed={onFinishFailed}
-          form={form}
-          initialValues={{ fPort: 1 }}
-        >
-          <Row>
-            <Space orientation="horizontal" style={{ width: "100%" }} size="large">
-              <Form.Item name="confirmed" label="Confirmed" valuePropName="checked">
-                <Switch />
-              </Form.Item>
-              <Form.Item name="fPort" label="FPort">
-                <InputNumber min={1} max={254} />
-              </Form.Item>
-              <Form.Item
-                name="isEncrypted"
-                label="Is encrypted"
-                valuePropName="checked"
-                tooltip="Only enable this in case the payload that you would like to enqueue has already been encrypted. In this case you also must enter the downlink frame-counter which has been used for the encryption."
-              >
-                <Switch onChange={setIsEncrypted} />
-              </Form.Item>
-              {isEncrypted && (
-                <Form.Item
-                  name="fCntDown"
-                  label="Downlink frame-counter used for encryption"
-                  rules={[{ required: true, message: "Please enter a downlink frame-counter!" }]}
-                >
-                  <InputNumber min={0} />
-                </Form.Item>
-              )}
-              <Form.Item
-                name="expiresAt"
-                label="Expires at"
-                tooltip="If set, the queue-item will automatically expire at the given timestamp if it wasn't sent yet."
-              >
-                <DatePicker showTime />
-              </Form.Item>
-            </Space>
-          </Row>
-          <Tabs defaultActiveKey="1" items={tabItems} />
-          <Button type="primary" htmlType="submit">
-            Enqueue
-          </Button>
-        </Form>
-      </Card>
+      {isMioty && !miotyDownlinkSupported && (
+        <Alert
+          type="info"
+          showIcon
+          title="Downlink is not available for this End Point"
+          description={`This End Point is configured as class ${miotyClass ?? "unknown"}. Only bidirectional class A End Points can receive downlinks; the server rejects downlinks for other classes.`}
+        />
+      )}
+      {miotyDownlinkSupported && (
+        <Alert
+          type="info"
+          showIcon
+          title="mioty downlink"
+          description={
+            <ul style={{ margin: 0, paddingInlineStart: 20 }}>
+              <li>
+                A queued payload is sent in the receive window that follows an uplink of the End Point. There is no
+                FPort, confirmation flag or expiry time.
+              </li>
+              <li>
+                A transmission result (txack event under Events) reports that a Base Station sent the payload. It is not
+                an acknowledgement from the End Point.
+              </li>
+              <li>
+                A Base Station with a receive-only TH920_925 policy does not schedule downlinks. Transmit-enabled
+                permits scheduling under the saved policy. If no eligible Base Station of the tenant can serve the End
+                Point, the payload stays queued.
+              </li>
+              <li>The queue cannot be flushed while a transmission is pending.</li>
+            </ul>
+          }
+        />
+      )}
+      {canEnqueue && (
+        <Card title="Enqueue">
+          <Form
+            layout="horizontal"
+            onFinish={onEnqueue}
+            onFinishFailed={onFinishFailed}
+            form={form}
+            initialValues={{ fPort: 1 }}
+          >
+            {!isMioty && (
+              <Row>
+                <Space orientation="horizontal" style={{ width: "100%" }} size="large">
+                  <Form.Item name="confirmed" label="Confirmed" valuePropName="checked">
+                    <Switch />
+                  </Form.Item>
+                  <Form.Item name="fPort" label="FPort">
+                    <InputNumber min={1} max={254} />
+                  </Form.Item>
+                  <Form.Item
+                    name="isEncrypted"
+                    label="Is encrypted"
+                    valuePropName="checked"
+                    tooltip="Only enable this in case the payload that you would like to enqueue has already been encrypted. In this case you also must enter the downlink frame-counter which has been used for the encryption."
+                  >
+                    <Switch onChange={setIsEncrypted} />
+                  </Form.Item>
+                  {isEncrypted && (
+                    <Form.Item
+                      name="fCntDown"
+                      label="Downlink frame-counter used for encryption"
+                      rules={[{ required: true, message: "Please enter a downlink frame-counter!" }]}
+                    >
+                      <InputNumber min={0} />
+                    </Form.Item>
+                  )}
+                  <Form.Item
+                    name="expiresAt"
+                    label="Expires at"
+                    tooltip="If set, the queue-item will automatically expire at the given timestamp if it wasn't sent yet."
+                  >
+                    <DatePicker showTime />
+                  </Form.Item>
+                </Space>
+              </Row>
+            )}
+            <Tabs defaultActiveKey="1" items={tabItems} />
+            <Button type="primary" htmlType="submit">
+              Enqueue
+            </Button>
+          </Form>
+        </Card>
+      )}
       <Row justify="end">
         <Space orientation="horizontal" size="large">
           <Button icon={<RedoOutlined />} onClick={refreshQueue}>
@@ -299,7 +355,17 @@ function DeviceQueue(props: IProps) {
           </Popconfirm>
         </Space>
       </Row>
-      <DataTable columns={columns} getPage={getPage} refreshKey={refreshCounter} rowKey="id" noPagination />
+      <DataTable
+        columns={
+          isMioty
+            ? columns.filter(col => !["isEncrypted", "fCntDown", "fPort", "expiresAt"].includes(String(col.key)))
+            : columns
+        }
+        getPage={getPage}
+        refreshKey={refreshCounter}
+        rowKey="id"
+        noPagination
+      />
     </Space>
   );
 }

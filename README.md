@@ -9,6 +9,14 @@ cloud providers, databases and services commonly used for handling device data.
 ChirpStack provides a gRPC based API that can be used to integrate or extend
 ChirpStack.
 
+## Experimental native mioty support
+
+Native mioty Base Stations and End Points share the existing tenants, gateways,
+applications, devices and integrations. The listener is disabled by default.
+See [the mioty guide](MIOTY.md) for configuration, supported scope and limitations.
+This extension has been tested with network simulators; physical gateway and
+endpoint interoperability remains unverified.
+
 ## Documentation and binaries
 
 Please refer to the [ChirpStack](https://www.chirpstack.io/) website for

@@ -1,17 +1,17 @@
 import { useState, useEffect, useCallback } from "react";
 
-import { Form, Input, InputNumber, Row, Col, Button, Tabs, Space, Card } from "antd";
+import { Form, Input, InputNumber, Row, Col, Button, Tabs, Space, Card, Select, Alert } from "antd";
 import type { TabsProps } from "antd/lib";
 import { MinusCircleOutlined, PlusOutlined } from "@ant-design/icons";
 
 import { Location } from "@chirpstack/chirpstack-api-grpc-web/common/common_pb";
-import { Gateway } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+import { Gateway, GatewayType } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 
 import { onFinishFailed } from "../helpers";
 import EuiInput from "../../components/EuiInput";
 import Map, { Marker } from "../../components/Map";
 import LocationStore from "../../stores/LocationStore";
-import type { DragEndEvent } from "leaflet";
+import type { DragEndEvent, Marker as LeafletMarker } from "leaflet";
 
 interface IProps {
   initialValues: Gateway;
@@ -22,6 +22,9 @@ interface IProps {
 
 function GatewayForm(props: IProps) {
   const [form] = Form.useForm();
+  const gatewayType =
+    Form.useWatch<GatewayType | undefined>("gatewayType", form) ?? props.initialValues.getGatewayType();
+  const isMioty = gatewayType === GatewayType.MIOTY;
   const [latValue, setLatValue] = useState<number>(0);
   const [lonValue, setLonValue] = useState<number>(0);
   const [locationPending, setLocationPending] = useState<boolean>(false);
@@ -75,6 +78,7 @@ function GatewayForm(props: IProps) {
     gw.setName(v.name);
     gw.setDescription(v.description);
     gw.setGatewayId(v.gatewayId);
+    gw.setGatewayType(v.gatewayType);
     gw.setStatsInterval(v.statsInterval);
     gw.setLocation(loc);
     gw.setDownlinkPriority(v.downlinkPriority);
@@ -88,7 +92,7 @@ function GatewayForm(props: IProps) {
   };
 
   const updateLocation = (e: DragEndEvent) => {
-    const loc = e.target.getLatLng();
+    const loc = (e.target as LeafletMarker).getLatLng();
     setLatValue(loc.lat);
     setLonValue(loc.lng);
     setLocationFields(loc.lat, loc.lng);
@@ -102,6 +106,37 @@ function GatewayForm(props: IProps) {
       label: "General",
       children: (
         <>
+          <Form.Item
+            label="Technology"
+            name="gatewayType"
+            tooltip="The radio technology of this gateway entry. It cannot be changed after creation."
+            rules={[{ required: true, message: "Please select a technology!" }]}
+          >
+            <Select
+              aria-label="Technology"
+              disabled={props.update || props.disabled}
+              options={[
+                { value: GatewayType.LORAWAN, label: "LoRaWAN gateway" },
+                { value: GatewayType.MIOTY, label: "mioty Base Station" },
+              ]}
+            />
+          </Form.Item>
+          {isMioty && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 24 }}
+              title="mioty Base Station"
+              description={
+                <>
+                  Register the Base Station EUI, generate its TLS client certificate, and point its Service Center
+                  (BSSCI) connection at this server. A LoRaWAN concentrator cannot receive mioty: only register hardware
+                  that implements a mioty Base Station. A device that hosts both a LoRaWAN gateway and a mioty Base
+                  Station is registered as two entries, one per technology, each with its own EUI.
+                </>
+              }
+            />
+          )}
           <Form.Item label="Name" name="name" rules={[{ required: true, message: "Please enter a name!" }]}>
             <Input disabled={props.disabled} />
           </Form.Item>
@@ -111,7 +146,7 @@ function GatewayForm(props: IProps) {
           <Row gutter={24}>
             <Col span={12}>
               <EuiInput
-                label="Gateway ID (EUI64)"
+                label={isMioty ? "Base Station EUI (EUI64)" : "Gateway ID (EUI64)"}
                 name="gatewayId"
                 disabled={props.update || props.disabled}
                 required
@@ -129,6 +164,7 @@ function GatewayForm(props: IProps) {
             </Col>
             <Col span={6}>
               <Form.Item
+                hidden={isMioty}
                 label="Downlink priority"
                 tooltip="ChirpStack selects the downlink gateway based on SNR, RSSI, uplink history and user-defined priority value."
                 name="downlinkPriority"

@@ -1,3 +1,4 @@
+import { DeviceType } from "@chirpstack/chirpstack-api-grpc-web/api/device_pb";
 import { useState, useEffect } from "react";
 import { Link } from "react-router";
 
@@ -14,7 +15,7 @@ import {
   faBatteryThreeQuarters,
 } from "@fortawesome/free-solid-svg-icons";
 
-import {
+import type {
   Application,
   ListApplicationDeviceProfilesResponse,
   ApplicationDeviceProfileListItem,
@@ -54,7 +55,9 @@ import MulticastGroupStore from "../../stores/MulticastGroupStore";
 import FuotaStore from "../../stores/FuotaStore";
 import RelayStore from "../../stores/RelayStore";
 import Admin from "../../components/Admin";
-import { MenuProps } from "antd/lib";
+import ProtocolTag from "../../components/ProtocolTag";
+import { deviceProtocol } from "../../lib/protocol";
+import type { MenuProps } from "antd/lib";
 
 interface IProps {
   application: Application;
@@ -126,7 +129,7 @@ function ListDevices(props: IProps) {
       sorter: true,
     },
     {
-      title: "DevEUI",
+      title: "DevEUI / End Point EUI",
       dataIndex: "devEui",
       key: "devEui",
       width: 250,
@@ -140,6 +143,18 @@ function ListDevices(props: IProps) {
         </Link>
       ),
       sorter: true,
+    },
+    {
+      title: "Technology",
+      dataIndex: "deviceType",
+      key: "deviceType",
+      width: 140,
+      render: (value: DeviceType) => <ProtocolTag protocol={deviceProtocol(value)} />,
+      filterMultiple: false,
+      filters: [
+        { text: "LoRaWAN", value: DeviceType.LORAWAN_DEVICE },
+        { text: "mioty", value: DeviceType.MIOTY_DEVICE },
+      ],
     },
     {
       title: "Name",
@@ -171,7 +186,7 @@ function ListDevices(props: IProps) {
       key: "tags",
       render: (text, record) => (
         <>
-          {text.map((v: string[]) => (
+          {(text as [string, string][]).map(v => (
             <Popover content={v[1]} key={v[0]}>
               <Tag>{v[0]}</Tag>
             </Popover>
@@ -226,7 +241,8 @@ function ListDevices(props: IProps) {
     orderByDesc: boolean | void,
     callbackFunc: GetPageCallbackFunc,
   ) => {
-    let f = filters as any;
+    // Column filter values set by the table: each filter is a list of selected values.
+    const f = filters as { deviceProfileId?: string[]; deviceType?: DeviceType[]; tags?: string[] };
 
     function getOrderBy(orderBy: string | void): ListDevicesRequest.OrderBy {
       switch (orderBy) {
@@ -241,10 +257,10 @@ function ListDevices(props: IProps) {
       }
     }
 
-    function getDeviceProfileId(filters: any): string {
-      let dpIdFilter = filters.deviceProfileId;
+    function getDeviceProfileId(filters: typeof f): string {
+      const dpIdFilter = filters.deviceProfileId;
       if (Array.isArray(dpIdFilter) && dpIdFilter.length > 0) {
-        return dpIdFilter[0] as string;
+        return dpIdFilter[0];
       }
 
       return "";
@@ -258,8 +274,13 @@ function ListDevices(props: IProps) {
     req.setOrderBy(getOrderBy(orderBy));
     req.setOrderByDesc(orderByDesc || false);
 
+    // Technology filter (server-side). No selection lists both technologies.
+    if (Array.isArray(f.deviceType) && f.deviceType.length > 0) {
+      req.setDeviceType(f.deviceType[0]);
+    }
+
     {
-      let tagsFilter = f.tags;
+      const tagsFilter = f.tags;
       if (Array.isArray(tagsFilter)) {
         tagsFilter.forEach(v => {
           const parts = v.split("=");
@@ -385,7 +406,7 @@ function ListDevices(props: IProps) {
           </Typography.Text>
           <Select
             style={{ width: "100%" }}
-            onChange={v => setFuotaDeploymentSelected(v)}
+            onChange={(v: string) => setFuotaDeploymentSelected(v)}
             placeholder="Select FUOTA deployment"
             options={fuotaOptions}
           />

@@ -31,6 +31,92 @@ impl Gateway {
 
 #[tonic::async_trait]
 impl GatewayService for Gateway {
+    async fn get_mioty_rf_config(
+        &self,
+        request: Request<api::GetMiotyRfConfigRequest>,
+    ) -> Result<Response<api::GetMiotyRfConfigResponse>, Status> {
+        let eui = EUI64::from_str(&request.get_ref().gateway_id).map_err(|_| {
+            Status::invalid_argument("gateway_id must contain 16 hexadecimal digits")
+        })?;
+        self.validator
+            .validate(
+                request.extensions(),
+                validator::ValidateGatewayAccess::new(validator::Flag::Read, eui),
+            )
+            .await?;
+        let gw = gateway::get(&eui).await.map_err(|e| e.status())?;
+        if gw.gateway_type != 1 {
+            return Err(Status::invalid_argument(
+                "RF policy requires a mioty gateway",
+            ));
+        }
+        let config = crate::storage::mioty_rf::get(eui)
+            .await
+            .map_err(|e| e.status())?;
+        Ok(Response::new(api::GetMiotyRfConfigResponse {
+            config,
+            display_name: crate::mioty::rf::DISPLAY_NAME.into(),
+            min_frequency_hz: crate::mioty::rf::MIN_HZ,
+            max_frequency_hz: crate::mioty::rf::MAX_HZ,
+            experimental: true,
+            tx_supported: true,
+            tx_blockers: crate::mioty::rf::tx_blockers(),
+            reported_bidirectional: gw
+                .properties
+                .into_hashmap()
+                .get("mioty_bidi")
+                .and_then(|s| s.parse().ok()),
+        }))
+    }
+
+    async fn get_mioty_service_center(
+        &self,
+        request: Request<api::GetMiotyServiceCenterRequest>,
+    ) -> Result<Response<api::GetMiotyServiceCenterResponse>, Status> {
+        let tenant_id = Uuid::from_str(&request.get_ref().tenant_id)
+            .map_err(|_| Status::invalid_argument("tenant_id must be a UUID"))?;
+        self.validator
+            .validate(
+                request.extensions(),
+                validator::ValidateGatewaysAccess::new(validator::Flag::List, tenant_id),
+            )
+            .await?;
+        Ok(Response::new(
+            crate::mioty::service_center_status(tenant_id.into()).await?,
+        ))
+    }
+
+    async fn update_mioty_rf_config(
+        &self,
+        request: Request<api::UpdateMiotyRfConfigRequest>,
+    ) -> Result<Response<()>, Status> {
+        let req = request.get_ref();
+        let eui = EUI64::from_str(&req.gateway_id).map_err(|_| {
+            Status::invalid_argument("gateway_id must contain 16 hexadecimal digits")
+        })?;
+        self.validator
+            .validate(
+                request.extensions(),
+                validator::ValidateGatewayAccess::new(validator::Flag::Update, eui),
+            )
+            .await?;
+        let config = req
+            .config
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("config is missing"))?;
+        crate::mioty::rf::validate(config).map_err(|e| {
+            if config.tx_enabled {
+                Status::failed_precondition(e.to_string())
+            } else {
+                Status::invalid_argument(e.to_string())
+            }
+        })?;
+        crate::storage::mioty_rf::set(eui, config)
+            .await
+            .map_err(|e| e.status())?;
+        Ok(Response::new(()))
+    }
+
     async fn create(
         &self,
         request: Request<api::CreateGatewayRequest>,
@@ -58,6 +144,9 @@ impl GatewayService for Gateway {
         let gw = gateway::Gateway {
             gateway_id: EUI64::from_str(&req_gw.gateway_id).map_err(|e| e.status())?,
             tenant_id: tenant_id.into(),
+            gateway_type: api::GatewayType::try_from(req_gw.gateway_type)
+                .map_err(|_| Status::invalid_argument("invalid gateway_type"))?
+                as i16,
             name: req_gw.name.clone(),
             description: req_gw.description.clone(),
             latitude: lat,
@@ -73,7 +162,15 @@ impl GatewayService for Gateway {
             ..Default::default()
         };
 
-        let _ = gateway::create(gw).await.map_err(|e| e.status())?;
+        let gw = gateway::create(gw).await.map_err(|e| e.status())?;
+        if gw.gateway_type == 1
+            && let Err(err) = crate::mioty::create_gateway(&gw).await
+        {
+            if let Err(rollback) = gateway::delete(&gw.gateway_id).await {
+                tracing::error!(gateway_id = %gw.gateway_id, error = %rollback, "MIOTY gateway rollback failed");
+            }
+            return Err(err);
+        }
 
         let mut resp = Response::new(());
         resp.metadata_mut()
@@ -114,6 +211,7 @@ impl GatewayService for Gateway {
                 metadata: gw.properties.into_hashmap(),
                 stats_interval: gw.stats_interval_secs as u32,
                 downlink_priority: gw.downlink_priority as u32,
+                gateway_type: gw.gateway_type as i32,
             }),
             created_at: Some(helpers::datetime_to_prost_timestamp(&gw.created_at)),
             updated_at: Some(helpers::datetime_to_prost_timestamp(&gw.updated_at)),
@@ -152,6 +250,14 @@ impl GatewayService for Gateway {
             None => (0.0, 0.0, 0.0),
         };
 
+        let existing = gateway::get(&gw_id).await.map_err(|e| e.status())?;
+        if req_gw.gateway_type != existing.gateway_type as i32 {
+            return Err(Status::invalid_argument("gateway type cannot be changed"));
+        }
+        if existing.gateway_type == 1 {
+            crate::mioty::update_gateway(&existing, req_gw).await?;
+        }
+
         // update
         let _ = gateway::update(gateway::Gateway {
             gateway_id: gw_id,
@@ -189,6 +295,10 @@ impl GatewayService for Gateway {
             )
             .await?;
 
+        let existing = gateway::get(&gw_id).await.map_err(|e| e.status())?;
+        if existing.gateway_type == 1 {
+            crate::mioty::delete_gateway(&existing).await?;
+        }
         gateway::delete(&gw_id).await.map_err(|e| e.status())?;
 
         let mut resp = Response::new(());
@@ -241,6 +351,12 @@ impl GatewayService for Gateway {
             } else {
                 Some(req.search.to_string())
             },
+            gateway_type: req
+                .gateway_type
+                .map(api::GatewayType::try_from)
+                .transpose()
+                .map_err(|_| Status::invalid_argument("invalid gateway_type"))?
+                .map(|v| v as i16),
         };
 
         let count = gateway::get_count(&filters).await.map_err(|e| e.status())?;
@@ -292,6 +408,7 @@ impl GatewayService for Gateway {
                     }
                     .into(),
                     downlink_priority: gw.downlink_priority as u32,
+                    gateway_type: gw.gateway_type as i32,
                 })
                 .collect(),
         });
@@ -997,6 +1114,326 @@ pub mod test {
     use crate::storage::metrics;
     use crate::storage::{tenant, user};
     use crate::test;
+
+    #[tokio::test]
+    async fn list_filters_by_gateway_type() {
+        let _guard = test::prepare().await;
+        let (_, _, mioty_gw) = crate::storage::mioty::tests::fixture().await;
+        let admin = user::create(user::User {
+            email: "admin@admin".into(),
+            is_admin: true,
+            is_active: true,
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        gateway::create(gateway::Gateway {
+            gateway_id: EUI64::from_be_bytes([3; 8]),
+            tenant_id: mioty_gw.tenant_id,
+            name: "lorawan gateway".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let service = Gateway::new(RequestValidator::new());
+        let list = |gateway_type: Option<api::GatewayType>| {
+            let mut request = Request::new(api::ListGatewaysRequest {
+                tenant_id: mioty_gw.tenant_id.to_string(),
+                limit: 10,
+                gateway_type: gateway_type.map(Into::into),
+                ..Default::default()
+            });
+            request
+                .extensions_mut()
+                .insert(AuthID::User(admin.id.into()));
+            request
+        };
+
+        let resp = service.list(list(None)).await.unwrap();
+        assert_eq!(2, resp.get_ref().total_count);
+
+        let resp = service
+            .list(list(Some(api::GatewayType::Mioty)))
+            .await
+            .unwrap();
+        assert_eq!(1, resp.get_ref().total_count);
+        assert_eq!(
+            mioty_gw.gateway_id.to_string(),
+            resp.get_ref().result[0].gateway_id
+        );
+
+        let resp = service
+            .list(list(Some(api::GatewayType::Lorawan)))
+            .await
+            .unwrap();
+        assert_eq!(1, resp.get_ref().total_count);
+        assert_eq!("0303030303030303", resp.get_ref().result[0].gateway_id);
+    }
+
+    #[tokio::test]
+    async fn mioty_service_center_status_is_tenant_scoped() {
+        let _guard = test::prepare().await;
+        let (dev, _, gw) = crate::storage::mioty::tests::fixture().await;
+        let member = user::create(user::User {
+            email: "sc-member@example.com".into(),
+            is_active: true,
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        tenant::add_user(
+            tenant::TenantUser {
+                tenant_id: gw.tenant_id,
+                user_id: member.id,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+        let other_tenant = tenant::create(tenant::Tenant {
+            name: "other tenant".into(),
+            can_have_gateways: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let outsider = user::create(user::User {
+            email: "sc-other@example.com".into(),
+            is_active: true,
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        tenant::add_user(
+            tenant::TenantUser {
+                tenant_id: other_tenant.id,
+                user_id: outsider.id,
+                is_admin: true,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+        let service = Gateway::new(RequestValidator::new());
+        let status = async |tenant_id: String, user: Uuid| {
+            let mut request = Request::new(api::GetMiotyServiceCenterRequest { tenant_id });
+            request.extensions_mut().insert(AuthID::User(user));
+            service
+                .get_mioty_service_center(request)
+                .await
+                .map(|resp| resp.into_inner())
+        };
+
+        // A plain tenant member may read; the fixture has no session yet.
+        let idle = status(gw.tenant_id.to_string(), member.id.into())
+            .await
+            .unwrap();
+        assert_eq!(idle.bssci_version, "1.0.0");
+        assert_eq!(idle.session_lease_secs, 60);
+        assert_eq!(idle.base_station_count, 1);
+        assert_eq!(idle.end_point_count, 1);
+        assert_eq!(idle.attached_end_point_count, 1);
+        assert_eq!(idle.disabled_end_point_count, 0);
+        assert_eq!(idle.class_z_end_point_count, 0);
+        assert_eq!(idle.active_session_count, 0);
+        assert_eq!(idle.pending_downlink_count, 0);
+        assert!(idle.sessions.is_empty());
+
+        // An owned session with a reserved downlink is reported from SQL. No TLS
+        // connection exists in this process, so it is not claimed as local.
+        let lease = crate::storage::mioty_session::acquire(gw.gateway_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::storage::device_queue::enqueue_item(crate::storage::device_queue::DeviceQueueItem {
+            dev_eui: dev.dev_eui,
+            data: vec![1],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        // A receive window only exists for the counter of an accepted uplink.
+        let ep = crate::storage::mioty::get(dev.dev_eui).await.unwrap();
+        let now = Utc::now();
+        let uplink = crate::storage::mioty::Event {
+            id: Uuid::new_v4().into(),
+            application_id: dev.application_id,
+            payload: Vec::new(),
+            variables: "{}".into(),
+            ready_at: now,
+            lease_until: now,
+            kind: "uplink".into(),
+            rx_key: None,
+        };
+        assert!(
+            crate::storage::mioty::accept_event_with_lease(
+                &ep,
+                1,
+                gw.gateway_id,
+                &uplink,
+                now,
+                Some(&lease)
+            )
+            .await
+            .unwrap()
+        );
+        crate::storage::mioty::reserve_downlink_with_lease(&ep, gw.gateway_id, 1, Some(&lease))
+            .await
+            .unwrap()
+            .unwrap();
+        let owned = status(gw.tenant_id.to_string(), member.id.into())
+            .await
+            .unwrap();
+        assert_eq!(owned.active_session_count, 1);
+        assert_eq!(owned.pending_downlink_count, 1);
+        assert_eq!(owned.sessions.len(), 1);
+        let session = &owned.sessions[0];
+        assert_eq!(session.gateway_id, gw.gateway_id.to_string());
+        assert_eq!(session.name, "mioty gateway");
+        assert!(session.active && session.lease_expires_at.is_some());
+        assert!(!session.held_by_this_instance && !session.resumed);
+        assert_eq!(session.pending_downlinks, 1);
+
+        // Another tenant's admin sees neither this tenant nor its sessions.
+        assert!(
+            status(gw.tenant_id.to_string(), outsider.id.into())
+                .await
+                .is_err()
+        );
+        let foreign = status(other_tenant.id.to_string(), outsider.id.into())
+            .await
+            .unwrap();
+        assert_eq!(foreign.base_station_count, 0);
+        assert_eq!(foreign.end_point_count, 0);
+        assert_eq!(foreign.active_session_count, 0);
+        assert_eq!(foreign.pending_downlink_count, 0);
+        assert!(foreign.sessions.is_empty());
+        assert!(status("".into(), member.id.into()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mioty_rf_api_enforces_tenant_access_and_preserves_policy_on_error() {
+        let _guard = test::prepare().await;
+        let (_, _, gw) = crate::storage::mioty::tests::fixture().await;
+        let owner = user::create(user::User {
+            email: "rf-owner@example.com".into(),
+            is_active: true,
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        tenant::add_user(
+            tenant::TenantUser {
+                tenant_id: gw.tenant_id,
+                user_id: owner.id,
+                is_gateway_admin: true,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+        let outsider = user::create(user::User {
+            email: "rf-other@example.com".into(),
+            is_active: true,
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let other_tenant = tenant::create(tenant::Tenant {
+            name: "other tenant".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        tenant::add_user(
+            tenant::TenantUser {
+                tenant_id: other_tenant.id,
+                user_id: outsider.id,
+                is_admin: true,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+        let service = Gateway::new(RequestValidator::new());
+        let read = || api::GetMiotyRfConfigRequest {
+            gateway_id: gw.gateway_id.to_string(),
+        };
+        let mut request = Request::new(read());
+        request
+            .extensions_mut()
+            .insert(AuthID::User(owner.id.into()));
+        let initial = service
+            .get_mioty_rf_config(request)
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(initial.config.is_none());
+        assert!(initial.reported_bidirectional.is_none());
+        assert!(initial.tx_supported);
+        assert!(initial.tx_blockers.is_empty());
+        let policy = api::MiotyRfConfig {
+            profile_id: crate::mioty::rf::PROFILE_ID.into(),
+            ..Default::default()
+        };
+        let write = |config| api::UpdateMiotyRfConfigRequest {
+            gateway_id: gw.gateway_id.to_string(),
+            config: Some(config),
+        };
+        let mut request = Request::new(write(policy.clone()));
+        request
+            .extensions_mut()
+            .insert(AuthID::User(owner.id.into()));
+        service.update_mioty_rf_config(request).await.unwrap();
+        let mut enabled = policy.clone();
+        enabled.tx_enabled = true;
+        let mut request = Request::new(write(enabled));
+        request
+            .extensions_mut()
+            .insert(AuthID::User(owner.id.into()));
+        service.update_mioty_rf_config(request).await.unwrap();
+        let mut request = Request::new(write(policy.clone()));
+        request
+            .extensions_mut()
+            .insert(AuthID::User(owner.id.into()));
+        service.update_mioty_rf_config(request).await.unwrap();
+        let mut request = Request::new(read());
+        request
+            .extensions_mut()
+            .insert(AuthID::User(outsider.id.into()));
+        assert!(service.get_mioty_rf_config(request).await.is_err());
+        let mut request = Request::new(write(policy.clone()));
+        request
+            .extensions_mut()
+            .insert(AuthID::User(outsider.id.into()));
+        assert!(service.update_mioty_rf_config(request).await.is_err());
+        let mut request = Request::new(read());
+        request
+            .extensions_mut()
+            .insert(AuthID::User(owner.id.into()));
+        assert_eq!(
+            service
+                .get_mioty_rf_config(request)
+                .await
+                .unwrap()
+                .into_inner()
+                .config,
+            Some(policy)
+        );
+    }
 
     #[tokio::test]
     async fn test_gateway() {

@@ -1,8 +1,8 @@
 import type { ReactElement } from "react";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { RouterProps } from "react-router";
 import { Router, Routes, Route } from "react-router";
-import { Layout } from "antd";
+import { Drawer, Grid, Layout } from "antd";
 
 import type { User } from "@chirpstack/chirpstack-api-grpc-web/api/user_pb";
 
@@ -60,9 +60,23 @@ const CustomRouter = ({ history, ...props }: IProps) => {
 
 function App() {
   const [user, setUser] = useState<User | undefined>(SessionStore.getUser());
-  SessionStore.on("change", () => {
-    setUser(SessionStore.getUser());
-  });
+  useEffect(() => {
+    const onChange = () => setUser(SessionStore.getUser());
+    SessionStore.on("change", onChange);
+    return () => {
+      SessionStore.removeListener("change", onChange);
+    };
+  }, []);
+
+  // Below the "lg" breakpoint (992px) the fixed side menu is replaced by a
+  // drawer that is opened from the header, so phones and tablets get the full
+  // screen width for content.
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.lg === false;
+  const [navToggled, setNavOpen] = useState<boolean>(false);
+  const navOpen = isMobile && navToggled;
+
+  useEffect(() => history.listen(() => setNavOpen(false)), []);
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -75,13 +89,27 @@ function App() {
         {user && (
           <div>
             <Layout.Header className="layout-header">
-              <Header user={user} />
+              <Header user={user} isMobile={isMobile} onMenuToggle={() => setNavOpen(open => !open)} />
             </Layout.Header>
-            <Layout className="layout">
-              <Layout.Sider width="300" theme="light" className="layout-menu">
-                <Menu />
-              </Layout.Sider>
-              <Layout.Content className="layout-content" style={{ padding: "24px 24px 24px" }}>
+            <Layout className={isMobile ? "layout layout-mobile" : "layout"}>
+              {isMobile ? (
+                <Drawer
+                  placement="left"
+                  size={300}
+                  open={navOpen}
+                  onClose={() => setNavOpen(false)}
+                  closable={false}
+                  rootClassName="mobile-nav-drawer"
+                  styles={{ body: { padding: "16px 0" } }}
+                >
+                  <Menu />
+                </Drawer>
+              ) : (
+                <Layout.Sider width="300" theme="light" className="layout-menu">
+                  <Menu />
+                </Layout.Sider>
+              )}
+              <Layout.Content className="layout-content" style={{ padding: isMobile ? 12 : 24 }}>
                 <Routes>
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/tenants" element={<ListTenants />} />
