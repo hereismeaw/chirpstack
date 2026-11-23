@@ -93,3 +93,20 @@ peers, SQLite, Redis and Mosquitto; no RF is transmitted.
 - Validation used Rust 1.98.1. The pinned Rust 1.89.0/Nix CI workflow has not been
   verified by these checks. Full UI lint and physical interoperability remain
   separate work. See PR_REVIEW.md for remaining integration boundaries.
+
+## PostgreSQL 19 default (23 November 2026)
+
+`docker-compose.yml` now uses `postgres:19-alpine` (PostgreSQL 19 GA:
+19 November 2026). After merging upstream `3f8dad84`, the complete backend
+suite was run against PostgreSQL 19.0 (`postgres:19-alpine` with the repository
+`initdb` scripts) and the isolated WSL Redis:
+
+```sh
+cargo +1.98.1 test -p chirpstack --locked --no-default-features --features postgres -- --test-threads=1
+```
+
+Result: 278 passed, 0 failed. Existing PostgreSQL 18 data directories are not
+readable by 19; upgrade them with `pg_upgrade` or dump/restore before switching.
+On Windows checkouts the `initdb` shell scripts must keep LF line endings
+(enforced by `.gitattributes`), otherwise the container fails with
+`/bin/bash^M: bad interpreter`.
