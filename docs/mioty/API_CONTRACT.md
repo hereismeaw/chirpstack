@@ -1,6 +1,6 @@
-# Backend contract and UI handoff
+# Native mioty API contract
 
-Source of truth: `api/proto/api/gateway.proto` and
+Source of truth: `api/proto/api/{device,device_profile,gateway,internal}.proto` and
 `api/proto/integration/integration.proto`. Rust proto copies under
 `api/rust/proto/chirpstack` must match. Existing Gateway/Device create, update,
 certificate, queue and tenant contracts remain in place.
@@ -28,7 +28,7 @@ operation is exposed; omitting config does not remove the safety policy.
 | Field | Protobuf type | Meaning |
 | --- | --- | --- |
 | `profile_id` | string | Required, exactly `TH920_925` |
-| `tx_enabled` | bool | Defaults false; true is currently refused |
+| `tx_enabled` | bool | Defaults false (receive-only); true permits server-requested downlink scheduling |
 | `channels` | repeated MiotyRfChannel | Optional/unconfigured empty list; max 128 |
 | `conducted_power_mdbm` | optional int32 | Conducted power in 0.001 dBm |
 | `antenna_gain_mdbi` | optional int32 | Antenna gain in 0.001 dBi |
@@ -43,7 +43,9 @@ Supplying channels does not claim they are supported by hardware or configure it
 
 Power inputs can remain absent. When all three EIRP inputs and a ceiling are
 present, validate `conducted + antenna - cable <= ceiling` using signed i64
-arithmetic. Omission does not authorize transmission. All TX remains unsupported.
+arithmetic. Empty channels and absent power values are accepted in either mode;
+they do not configure hardware or establish regulatory compliance. A valid policy
+with `tx_enabled=true` permits scheduling even when these values are absent.
 
 `GetMiotyRfConfigResponse`:
 
@@ -67,7 +69,6 @@ Error contract:
 * `INVALID_ARGUMENT`: malformed EUI; missing config; unsupported profile; invalid
   channel envelope/count/duplicates; EIRP above supplied ceiling; LoRaWAN gateway;
   pending downlink prevents replacement (existing storage error mapping).
-* `FAILED_PRECONDITION`: request attempts `tx_enabled=true`.
 * Existing validator authentication/authorization statuses apply unchanged,
   including unauthenticated callers and callers in another tenant.
 * Authorized missing gateway: existing NOT_FOUND behavior; storage failures:
@@ -89,6 +90,45 @@ Example JSON body (protobuf JSON uses camelCase; zero/false fields may be omitte
 No channel center or power value is prescribed by this example. Select the policy
 on each relevant Base Station before any Thailand simulation/receive-only test.
 
+## Service Center status (read-only)
+
+| gRPC method on `api.GatewayService` | REST mapping |
+| --- | --- |
+| `GetMiotyServiceCenter(GetMiotyServiceCenterRequest)` | `GET /api/mioty/service-center?tenant_id=…` |
+
+The same REST caveat as above applies. `tenant_id` is a required UUID; anything
+else is `INVALID_ARGUMENT`. Access uses the existing gateway **List** permission
+of that tenant: global admins, any tenant user, admin API keys and that tenant's
+API keys (read-only keys included). Other tenants and unauthenticated callers get
+the existing validator statuses. The method changes nothing.
+
+Two kinds of facts are returned and must not be confused:
+
+| Field(s) | Source and meaning |
+| --- | --- |
+| `enabled`, `listening`, `listener_port`, `service_center_eui`, `idle_timeout_secs`, `max_frame_size` | Configuration and listener state of **the server instance that answered**. `listening` is true only while that process's BSSCI accept loop runs; `listener_port` is 0 otherwise. `service_center_eui` is empty when the backend is disabled. Only the port is exposed, not the bind address or host name. |
+| `bssci_version`, `session_lease_secs` | Constants of this build: version answered in `conRsp` (`1.0.0`) and ownership lease lifetime (60 s). |
+| `base_station_count` | Registered mioty Base Stations of the tenant. |
+| `active_session_count` | Tenant Base Stations with a non-expired row in `mioty_gateway_session`. Not limited by the session list cap. |
+| `end_point_count`, `disabled_end_point_count`, `class_z_end_point_count` | Registered mioty End Points of the tenant; the total includes disabled ones. |
+| `attached_end_point_count` | Enabled End Points with `attached=true` (pre-attached or class Z). OTA attachment is not implemented. |
+| `pending_downlink_count` | Rows in `mioty_downlink` at tenant Base Stations: reserved, result not yet reported. |
+| `sessions` | Up to 200 ownership rows ordered by Base Station EUI. |
+
+`MiotyBaseStationSession`: `gateway_id`, `name`, `active` (lease not expired when
+the response was built), `lease_expires_at`, `held_by_this_instance` (the TLS
+connection is in the answering process), `pending_downlinks`, `last_seen_at`,
+`reported_bssci_version` (self-reported in the last `con`) and `resumed` (only
+set for an active session).
+
+A row exists while an instance owns the connection. A row with `active=false` is
+the expired lease of an owner that stopped renewing, typically a crashed process;
+it disappears when the Base Station reconnects and the new session ends. With
+several instances behind a load balancer, `held_by_this_instance=false` on an
+active row means another instance owns the connection; repeated requests can be
+answered by different instances. No per-session BSSCI operation counters, RF
+measurements or uptime are exposed, because they are not persisted.
+
 ## Existing native endpoint API
 
 `Device.device_type=MIOTY_DEVICE` and `Device.mioty` retain their existing fields:
@@ -102,8 +142,10 @@ remain. Profiles currently supply codecs, not mioty waveform configuration.
 
 Existing queue methods/MQTT commands use raw payloads, fPort=0 and confirmed=false
 as compatibility request slots. LoRaWAN encryption/activation/expiry options are
-not mioty semantics. Class Z downlinks are rejected. Under a selected TH policy,
-enqueued payloads remain queued and are not reserved or transmitted.
+not mioty semantics. Class Z downlinks are rejected. Under a selected TH policy
+with `tx_enabled=false`, enqueued payloads remain queued and are not reserved or
+transmitted. `tx_enabled=true` permits reservation; normal device, session and
+receive-window checks still apply. With no selected policy, legacy scheduling is preserved.
 
 ## Application events
 
@@ -125,29 +167,28 @@ protocol tag identifies the older preview format; consumers needing those old
 counters can explicitly handle that legacy representation during migration.
 
 Each RX entry may have `metadata.regional_profile=TH920_925`,
-`regional_profile_source=desired_policy`, `regional_tx_enabled=false`.
+`regional_profile_source=desired_policy` and `regional_tx_enabled` reflecting the
+saved boolean policy as a string (`true` or `false`).
 Base Station `profile`, `mode`, `eqSnr`, `rxDuration` retain their separate reported
 meaning when supplied. Missing RF values are not inferred from desired settings.
 At-least-once outbox delivery requires consumer deduplication.
 
-## Generation and UI work
+## Client generation and UI behavior
 
 Use the repository's language Makefiles: `make -C api rust`,
 `make -C api grpc-web`, `make -C api go`, etc. Rust generation occurs during Cargo
 build; grpc-web output is ignored/generated. Build existing UI with
 `make -C ui build` (pnpm), then backend, because Rust embeds `ui/build`.
 
-The earlier backend milestone handed off the following UI requirements (now
-implemented in the UI continuation; see UI_IMPLEMENTATION.md): add a gateway RF
-settings view using the new methods and current
-permissions. Show the experimental label and blockers. Keep TX disabled. Preserve
-absence of optional power inputs; do not convert blank values to zero. Show
-desired channels separately from actual hardware support, and last reported bidi
-as a limited capability. Never render secret keys from normal device reads.
-Render mioty packet counters from the new event fields. Frontend source was not
-rewritten in that earlier backend milestone.
+The existing gateway RF editor uses these methods and gateway permissions. It
+shows the experimental label and backend blockers. Transmit-enabled is offered
+only when `tx_supported=true` and `tx_blockers` is empty; receive-only is the
+default. Blank optional power inputs remain absent. Desired channels are shown
+separately from hardware support; last-reported bidi is a limited declaration.
+Normal device reads do not populate secret key inputs. Live Events render native
+packet counters from the typed mioty event fields.
 
-## UI continuation contracts (12 November 2026)
+## Shared inventory protocol fields
 
 `DeviceProfile.protocol` and `DeviceProfileListItem.protocol`, both field 100,
 use `ProfileProtocol`: `PROFILE_LORAWAN=0`, `PROFILE_MIOTY=1`. The default preserves
@@ -172,4 +213,5 @@ there is no ALB schema/import contract or standalone codec-test RPC.
 The UI uses the existing gRPC-Web stores and generated clients. Rebuild a
 separately deployed REST gateway to expose the updated annotated contracts;
 that external gateway runtime was not tested in this continuation. New routes,
-permission behavior and actual validation are in [UI_IMPLEMENTATION.md](UI_IMPLEMENTATION.md).
+permission behavior and validation are described in the
+[configuration guide](../../MIOTY.md) and [validation guide](VALIDATION.md).

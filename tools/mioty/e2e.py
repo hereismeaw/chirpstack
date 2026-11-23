@@ -171,7 +171,7 @@ async def verify(binary, directory, report, serve_ui=False, ui_uplink_interval=0
         value = lambda path: json.dumps(str(path))
         (config / "chirpstack.toml").write_text(f"""
 [logging]
-level="WARN"
+level="{os.environ.get('MIOTY_E2E_LOG_LEVEL', 'WARN')}"
 [sqlite]
 path={value(directory / 'test.sqlite')}
 max_open_connections=4
@@ -335,6 +335,29 @@ json=true
                 finally:
                     await contender.close()
                 checks.append("Second process cannot acquire an actively owned gateway")
+                # Both instances report the same database-backed session. Only
+                # the owner claims the TLS connection and its own listener port.
+                sc_request = gateway_pb.GetMiotyServiceCenterRequest(tenant_id=tenants[0])
+                session_view = lambda view: [(s.gateway_id, s.active, s.held_by_this_instance, s.reported_bssci_version)
+                                             for s in view.sessions]
+                owner_view = await call("gateway", "GetMiotyServiceCenter", sc_request, auth[0])
+                assert owner_view.enabled and owner_view.listening and owner_view.listener_port == mioty_port
+                assert owner_view.service_center_eui == "0102030405060708" and owner_view.bssci_version == "1.0.0"
+                assert (owner_view.base_station_count, owner_view.active_session_count) == (1, 1)
+                assert (owner_view.end_point_count, owner_view.attached_end_point_count) == (1, 1)
+                assert session_view(owner_view) == [(gateway_eui, True, True, "1.0.0")]
+                report["operation"] = "gateway.GetMiotyServiceCenter (other instance, read-only key)"
+                other_view = await alternate_stubs["gateway"].GetMiotyServiceCenter(
+                    sc_request, metadata=readonly_auth, timeout=10)
+                assert other_view.listening and other_view.listener_port == alternate_mioty_port
+                assert session_view(other_view) == [(gateway_eui, True, False, "1.0.0")]
+                for metadata in ((), auth[1]):
+                    await denied("gateway", "GetMiotyServiceCenter", sc_request, metadata)
+                foreign_view = await call("gateway", "GetMiotyServiceCenter",
+                                          gateway_pb.GetMiotyServiceCenterRequest(tenant_id=tenants[1]), auth[1])
+                assert not foreign_view.sessions and foreign_view.active_session_count == 0
+                assert (foreign_view.base_station_count, foreign_view.end_point_count) == (0, 0)
+                checks.append("Service Center status identifies the owning instance, allows read-only keys and isolates tenants")
                 stubs = alternate_stubs
                 await peer.uplink(b"\x01\x02\x03")
                 event = await broker.event("up", device_eui)
@@ -498,6 +521,31 @@ json=true
             finally:
                 await peer.close()
         if serve_ui:
+            # Authorization checks above need two tenants. The disposable UI
+            # demo presents one shared workspace for both radio protocols.
+            # No users can reach this fresh fixture before ui-fixture is written.
+            inventory = await call("tenant", "List", tenant_pb.ListTenantsRequest(limit=100))
+            for item in inventory.result:
+                if item.id != tenants[0]:
+                    await call("tenant", "Delete", tenant_pb.DeleteTenantRequest(id=item.id))
+            shared = (await call("tenant", "Get", tenant_pb.GetTenantRequest(id=tenants[0]))).tenant
+            shared.name = "ChirpStack Demo"
+            shared.description = "Shared LoRaWAN and mioty demo workspace"
+            await call("tenant", "Update", tenant_pb.UpdateTenantRequest(tenant=shared))
+            shared_app = (await call("application", "Get", app_pb.GetApplicationRequest(id=application.id))).application
+            shared_app.name = "Demo Application"
+            await call("application", "Update", app_pb.UpdateApplicationRequest(application=shared_app))
+            lorawan_profile = await call("device_profile", "Create", profile_pb.CreateDeviceProfileRequest(
+                device_profile=profile_pb.DeviceProfile(name="LoRaWAN Demo Profile", tenant_id=tenants[0],
+                    supports_otaa=True, adr_algorithm_id="default", uplink_interval=60)), auth[0])
+            lorawan_gateway_eui, lorawan_device_eui = secrets.token_hex(8), secrets.token_hex(8)
+            await call("gateway", "Create", gateway_pb.CreateGatewayRequest(gateway=gateway_pb.Gateway(
+                gateway_id=lorawan_gateway_eui, tenant_id=tenants[0], name="LoRaWAN Demo Gateway",
+                description="Inventory example only; no connected radio", stats_interval=30)), auth[0])
+            await call("device", "Create", device_pb.CreateDeviceRequest(device=device_pb.Device(
+                dev_eui=lorawan_device_eui, application_id=application.id, device_profile_id=lorawan_profile.id,
+                name="LoRaWAN Demo Device", description="Inventory example only; no connected radio")), auth[0])
+            checks.append("Single demo tenant shares LoRaWAN and mioty inventory in one application")
             # Leave only this disposable test environment available for manual
             # browser verification. No authentication tokens or private keys in
             # this manifest. Its fresh database has the default admin login.
@@ -505,6 +553,9 @@ json=true
                 "url": f"http://127.0.0.1:{alternate_api_port}/",
                 "tenant_id": tenants[0], "application_id": application.id,
                 "profile_id": profile.id, "gateway_id": gateway_eui, "device_eui": device_eui,
+                "tenant_name": shared.name,
+                "lorawan_profile_id": lorawan_profile.id,
+                "lorawan_gateway_id": lorawan_gateway_eui, "lorawan_device_eui": lorawan_device_eui,
                 "rf_path": f"#/tenants/{tenants[0]}/gateways/{gateway_eui}/rf",
                 "events_path": f"#/tenants/{tenants[0]}/applications/{application.id}/devices/{device_eui}/events",
                 "mqtt_port": mqtt_port,
@@ -515,21 +566,39 @@ json=true
             print(json.dumps({"ui_ready": manifest}), flush=True)
             # Keep the same authenticated simulator/counter state for live UI
             # review. TH policy is already selected and continues to block TX.
+            # Unlike the checks above, this long-running loop tolerates a lost
+            # session (host suspend past the lease, UI edits such as disabling
+            # the endpoint or rotating the certificate): it reports the reason
+            # and reconnects with new counters instead of taking the UI down.
             if ui_uplink_interval:
                 with state_lock(state_path):
-                    demo_peer = VerifiedPeer(alternate_args, state, stats)
+                    demo_peer = None
+                    session_errors = report.setdefault("ui_session_errors", [])
                     try:
-                        await demo_peer.connect()
                         next_uplink = 0.0
                         while not (directory / "stop-ui").exists():
                             if time.monotonic() >= next_uplink:
-                                await demo_peer.uplink(b"\x01\x02\x03")
-                                event = await broker.event("up", device_eui)
-                                assert event["mioty"]["packetCounter"] == demo_peer.window
+                                try:
+                                    if demo_peer is None:
+                                        demo_peer = VerifiedPeer(alternate_args, state, stats)
+                                        await demo_peer.connect()
+                                    await demo_peer.uplink(b"\x01\x02\x03")
+                                    event = await broker.event("up", device_eui)
+                                    assert event["mioty"]["packetCounter"] == demo_peer.window
+                                except (ProtocolError, asyncio.IncompleteReadError, ConnectionError,
+                                        OSError, TimeoutError) as error:
+                                    reason = f"{type(error).__name__}: {error}"
+                                    print(json.dumps({"ui_session_error": reason}), flush=True)
+                                    if len(session_errors) < 20:
+                                        session_errors.append(reason)
+                                    if demo_peer is not None:
+                                        await demo_peer.close()
+                                        demo_peer = None
                                 next_uplink = time.monotonic() + ui_uplink_interval
                             await asyncio.sleep(0.5)
                     finally:
-                        await demo_peer.close()
+                        if demo_peer is not None:
+                            await demo_peer.close()
             else:
                 while not (directory / "stop-ui").exists():
                     await asyncio.sleep(0.5)

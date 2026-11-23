@@ -645,11 +645,20 @@ impl InternalService for Internal {
                 .await?;
         }
 
-        let active_inactive = device::get_active_inactive(&tenant_id)
+        let device_type = req
+            .device_type
+            .map(|v| {
+                api::DeviceType::try_from(v)
+                    .map(|v| v as i16)
+                    .map_err(|_| Status::invalid_argument("unknown device_type"))
+            })
+            .transpose()?;
+
+        let active_inactive = device::get_active_inactive(&tenant_id, device_type)
             .await
             .map_err(|e| e.status())?;
 
-        let dr_count = device::get_data_rates(&tenant_id)
+        let dr_count = device::get_data_rates(&tenant_id, device_type)
             .await
             .map_err(|e| e.status())?;
 
@@ -692,7 +701,16 @@ impl InternalService for Internal {
                 .await?;
         }
 
-        let counts = gateway::get_counts_by_state(&tenant_id)
+        let gateway_type = req
+            .gateway_type
+            .map(|v| {
+                api::GatewayType::try_from(v)
+                    .map(|v| v as i16)
+                    .map_err(|_| Status::invalid_argument("unknown gateway_type"))
+            })
+            .transpose()?;
+
+        let counts = gateway::get_counts_by_state(&tenant_id, gateway_type)
             .await
             .map_err(|e| e.status())?;
 

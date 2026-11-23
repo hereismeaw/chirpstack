@@ -39,7 +39,7 @@ The current [NBTC Class A service page](https://standard.nbtc.go.th/บริก
 also identifies 1033-2560 for IoT gateways. TS 1010-2560 is the separately listed
 RFID standard and must not be silently substituted for a non-RFID mioty device.
 
-## Required before implementing TX
+## Required before physical Thailand operation
 
 Obtain and review the applicable band-use authorization notice referenced by the
 technical standard, current amendments, installation/import/operation permissions,
@@ -56,7 +56,8 @@ Separately require vendor-approved frequency plan, modulation/TSMA parameters,
 occupied bandwidth including frequency error, conducted power range, antenna gain,
 cable loss, calibrated front-end support, firmware configuration readback, and
 endpoint agreement. Test actual BSSCI interoperability and RF emissions. No
-current backend field can attest to these validations or bypass the TX block.
+current backend field can attest to these validations. The server's transmit-enabled
+policy permits scheduling; it does not check this evidence or provide approval.
 
 The software validates supplied occupied envelopes and operator power ceilings;
 it does not measure RF, apply a band plan to hardware, enforce a verified NBTC

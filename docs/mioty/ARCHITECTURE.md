@@ -1,8 +1,8 @@
-# Decisions and milestone scope
+# Native mioty architecture
 
 ## Continue the native backend
 
-The existing backend at `02c244f3` already supplies the shortest end-to-end path:
+The native backend supplies the end-to-end path:
 registered endpoint → mTLS BSSCI peer → replay-protected acceptance and SQL outbox
 → existing application integration. Keep this path and its simulator. LoRaWAN
 protocol processing remains separate; shared inventory, tenant validators, codecs
@@ -27,16 +27,21 @@ are supplied. The 128-channel limit is a resource limit, not a protocol limit.
 SQL backends. Existing gateways acquire no RF row and retain their prior behavior.
 New RPCs use the existing GatewayService Read/Update tenant validators. Reads
 distinguish the desired policy from the last authenticated BSSCI bidi declaration.
-Neither a user flag nor a bidi declaration can authorize Thailand transmission.
+Neither a user flag nor a bidi declaration establishes regulatory authorization.
 
-All `TH920_925` TX requests are rejected. The downlink reservation transaction
-checks the persisted policy under a gateway-row lock before consuming a receive
-window or marking a queue item pending. Policy updates take the same lock and
+`TH920_925` defaults to receive-only. `tx_enabled=false` blocks server-requested
+downlinks; `tx_enabled=true` permits scheduling after policy validation. The server
+accepts empty channels and absent power inputs in either mode. It does not verify
+hardware support, retune a radio, enforce a regulatory airtime scheduler or certify
+compliance. `tx_supported` describes this server policy implementation only;
+`tx_blockers` is currently empty. The downlink reservation transaction checks the
+persisted policy under a gateway-row lock before consuming a receive window or
+marking a queue item pending. Policy updates take the same lock and
 refuse pending sends. Session fencing precedes that lock to retain session lock
 ordering. SQLite obtains a write lock before policy reads. Corrupt persisted
 configuration fails closed. Queued payloads remain visible for inspection/flush.
 
-The gate prevents ChirpStack-requested downlinks through that gateway. It cannot
+Receive-only prevents ChirpStack-requested downlinks through that gateway. It cannot
 disable an autonomous Base Station transmitter or an endpoint radio. Configure
 actual radios receive-only/offline separately. There is no endpoint-region binding
 yet: select the policy on **every** Base Station that could serve Thailand endpoints.

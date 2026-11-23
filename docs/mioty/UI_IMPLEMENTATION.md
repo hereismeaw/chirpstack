@@ -33,6 +33,7 @@ The table shows router paths, without the leading `#` used in a browser URL.
 | Tenant navigation and dashboard | `ui/src/components/Menu.tsx`, `views/tenants/TenantLoader.tsx`; existing tenant routes and permission context are retained. |
 | `/tenants/:tenantId/network-health` (new) | `views/tenants/NetworkHealth.tsx`; GatewayService.List, ApplicationService.List, DeviceService.List counts, InternalService.GetDevicesSummary. Figures are real snapshots; capped application/gateway listings show a notice. |
 | `/tenants/:tenantId/mioty` (new) | `views/mioty/MiotyNetwork.tsx`; server-side mioty gateway filter, Base Station connection/metadata and regional-profile links. |
+| `/tenants/:tenantId/mioty/service-center` (new, 12 November continuation) | `views/mioty/MiotyServiceCenter.tsx`; GatewayService.GetMiotyServiceCenter. Read-only listener state, Service Center EUI/port, tenant counts and Base Station session ownership, refreshed every 10 s. Polling pauses after a failed request until Refresh is used. Linked from the sidebar and from mioty Network. |
 | Existing application lists | `views/applications/ListApplications.tsx`, `components/DeviceCount.tsx`; per-protocol device counts and latest last-seen value from DeviceService.List. Integrations stay in existing application pages. |
 | Existing device list/create/edit routes | `views/devices/{ListDevices,DeviceForm,MiotyDeviceFields}.tsx`; shared inventory, server-side protocol filter, existing DeviceService CRUD. LoRaWAN QR/join/activation fields are kept for LoRaWAN. |
 | Existing device-profile create/edit/list routes | `views/device-profiles/{DeviceProfileForm,ListDeviceProfiles}.tsx`, `components/DeviceProfileSelect.tsx`; persisted ProfileProtocol. mioty profiles show shared codecs/measurements/tags and omit LoRaWAN MAC/ADR/activation/relay tabs. |
@@ -116,8 +117,11 @@ It validates the entire occupied envelope, including half-Hz edges for odd
 bandwidths, duplicates, resource bounds and EIRP. Optional blank power fields
 stay absent. No hopping/TSMA defaults are invented.
 
-Receive-only is the current supported mode. The backend reports TX unsupported
-with blockers; the UI offers no bypass. Selecting a policy does not retune a
+Receive-only is the default mode. The backend currently accepts transmit-enabled
+and reports `tx_supported=true` with no blockers. The UI offers that mode only
+when the support flag is true and blockers are empty. Receive-only prevents
+server-requested downlinks; transmit-enabled permits scheduling under the saved
+policy, even with empty channels or absent power values. Selecting a policy does not retune a
 physical radio or authorize operation. Per-reception desired policy is displayed
 separately from the Base Station's reported profile. Hardware bands, bandwidth,
 licensing and unsupported certificate information show unavailable/not reported.
@@ -208,7 +212,7 @@ API/stream/MQTT tests are separate evidence; manual browser reproduction follows
    identity, session metadata, actual counts and the RF policy link. Verify old
    LoRaWAN region/profile/deep links still open.
 5. Open the fixture's RF path. Confirm TH920_925, 920000000–925000000 Hz, receive-only
-   mode and backend blockers. Try a center of 920 MHz with positive bandwidth:
+   mode and server TX support (currently true, no blockers). Try a center of 920 MHz with positive bandwidth:
    saving must fail at the occupied band edge. Remove that test row afterwards.
 6. In Device Profiles, select mioty and verify no LoRaWAN MAC/ADR/join controls.
    Create a codec profile, then add a class Z End Point inside the application.
@@ -219,7 +223,7 @@ API/stream/MQTT tests are separate evidence; manual browser reproduction follows
    and separately reported eu1 profile. JSON/hex tabs and filters must work. The
    peer is network-only: this is not a Thailand RF interoperability claim.
 8. Inspect a class Z downlink page: enqueuing is unavailable. The fixture's class A
-   queue supports inspection but TH policy prevents transmission. Server-reported
+   queue supports inspection; TH policy with receive-only selected prevents transmission. Server-reported
    sent results refer to Base Station transmission, not endpoint ACKs.
 9. Create the `stop-ui` file named in the manifest. The harness cleans up its
    disposable processes and writes its final report. Do not reuse this fixture's

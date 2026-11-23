@@ -296,13 +296,6 @@ pub async fn delete(gateway_id: &EUI64) -> Result<(), Error> {
     Ok(())
 }
 
-pub async fn list_mioty() -> Result<Vec<Gateway>, Error> {
-    Ok(gateway::table
-        .filter(gateway::gateway_type.eq(1))
-        .load(&mut get_async_db_conn().await?)
-        .await?)
-}
-
 pub async fn get_count(filters: &Filters) -> Result<i64, Error> {
     let mut q = gateway::dsl::gateway
         .select(dsl::count_star())
@@ -460,7 +453,10 @@ pub async fn get_meta(gateway_id: &EUI64) -> Result<GatewayMeta, Error> {
 }
 
 #[cfg(feature = "postgres")]
-pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCountsByState, Error> {
+pub async fn get_counts_by_state(
+    tenant_id: &Option<Uuid>,
+    gateway_type: Option<i16>,
+) -> Result<GatewayCountsByState, Error> {
     let counts: GatewayCountsByState = diesel::sql_query(r#"
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -469,13 +465,20 @@ pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCoun
         from
             gateway
         where
-            $1 is null or tenant_id = $1
-    "#).bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from)).get_result(&mut get_async_db_conn().await?).await?;
+            ($1 is null or tenant_id = $1)
+            and ($2 is null or gateway_type = $2)
+    "#)
+    .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from))
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(gateway_type)
+    .get_result(&mut get_async_db_conn().await?).await?;
     Ok(counts)
 }
 
 #[cfg(feature = "sqlite")]
-pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCountsByState, Error> {
+pub async fn get_counts_by_state(
+    tenant_id: &Option<Uuid>,
+    gateway_type: Option<i16>,
+) -> Result<GatewayCountsByState, Error> {
     let counts: GatewayCountsByState = diesel::sql_query(r#"
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -484,8 +487,12 @@ pub async fn get_counts_by_state(tenant_id: &Option<Uuid>) -> Result<GatewayCoun
         from
             gateway
         where
-            ?1 is null or tenant_id = ?1
-    "#).bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from)).get_result(&mut get_async_db_conn().await?).await?;
+            (?1 is null or tenant_id = ?1)
+            and (?2 is null or gateway_type = ?2)
+    "#)
+    .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from))
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(gateway_type)
+    .get_result(&mut get_async_db_conn().await?).await?;
     Ok(counts)
 }
 

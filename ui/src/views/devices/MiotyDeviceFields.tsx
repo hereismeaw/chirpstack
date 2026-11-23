@@ -39,8 +39,8 @@ export const DEFAULT_MIOTY_VALUES = {
  */
 function MiotyDeviceFields(props: IProps) {
   const form = Form.useFormInstance();
-  const epClass: string = Form.useWatch(["mioty", "epClass"], form) ?? "Z";
-  const applicationCrypto: number = Form.useWatch(["mioty", "applicationCrypto"], form) ?? 0;
+  const epClass = Form.useWatch<string | undefined>(["mioty", "epClass"], form) ?? "Z";
+  const applicationCrypto = Form.useWatch<number | undefined>(["mioty", "applicationCrypto"], form) ?? 0;
 
   const keyExtra = props.update
     ? "Write-only. The stored key is never displayed. Leave empty to keep the current key."

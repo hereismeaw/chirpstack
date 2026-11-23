@@ -1,142 +1,95 @@
-# Validation — 11 November 2026
+# Reproducible mioty validation
 
-This document records the earlier backend milestone. For the 12 November UI
-continuation (103 UI tests, 256 tests per SQL backend, 13 real-service checks,
-HTTP asset smoke and documented lint/browser limitations), see
-[UI_IMPLEMENTATION.md](UI_IMPLEMENTATION.md) and [UI_E2E_REPORT.json](UI_E2E_REPORT.json).
-Statements below about no frontend changes apply to that earlier milestone.
+Use an isolated development environment. Backend tests reset the configured SQL
+database and Redis database. Never point them at an existing deployment.
 
-This records commands executed in this task. Previous test counts in MIOTY.md
-are historical and are not substituted for these results.
+## API compatibility
 
-## Environment and baseline
-
-Windows: Python 3.13.15, Node 24.22.1, pnpm 12.18.0. Repository Rust pin 1.89.0.
-Pristine-source `cargo +1.98.1 check -p chirpstack --locked
---no-default-features --features sqlite` failed at existing `signal-hook-tokio`
-imports of Unix-only `signal_hook::iterator` and `tokio::net::UnixStream`.
-The pinned-toolchain check failed at the same Unix-only dependency. No source
-workaround for native Windows was introduced.
-
-The initial WSL environment had no Rust/C toolchain or database tooling. Installed
-Rust 1.98.1 plus Linux build prerequisites. A build in /tmp was interrupted during
-WSL service initialization and lost its temporary output. Retried with durable
-output, two jobs and debug info disabled. The next attempt required the system
-`libprotobuf-dev` package to provide well-known .proto files. Implementation
-compile errors in the new serde/event fields were corrected before final tests.
-
-The final Linux environment is WSL Ubuntu 26.04 with PostgreSQL 18.6, Redis 8.0.5,
-protoc 3.21.12 and Rust 1.98.1. Dedicated test services: PostgreSQL port 15432,
-database `chirpstack_mioty_test`; Redis port 16379/database 15. No user application
-database was migrated or reset. Repository toolchain/lockfiles remain unchanged.
-
-## Commands
-
-From the repository root in WSL, use these exports for the recorded backend runs:
+Requires Python with `protobuf`, Git and `protoc`, plus a fetched upstream ref:
 
 ```sh
-export TEST_POSTGRESQL_DSN=postgresql://meaw@127.0.0.1:15432/chirpstack_mioty_test
+python tools/mioty/check_api_compat.py --base upstream/master
+```
+
+The check compiles upstream and current descriptor sets, preserves existing
+field numbers/types/names/presence/oneofs, enum values and RPC signatures, checks
+reserved field reuse, and compares canonical protos with the Rust copies.
+Wire checks cover legacy LoRaWAN inventory defaults, explicit-zero versus absent
+protocol filters, and optional RF power presence. It does not run an external
+REST transcoder or prove every third-party consumer's source compatibility.
+
+## Populated-database upgrade and rollback
+
+SQLite needs Python's standard library and Git:
+
+```sh
+python tools/mioty/check_migrations.py --backend sqlite --base upstream/master
+```
+
+PostgreSQL additionally needs `psql`, `createdb`, `dropdb` and permission to create
+databases on an isolated test server. Set connection parameters explicitly:
+
+```sh
+python tools/mioty/check_migrations.py --backend both --base upstream/master \
+  --pg-host 127.0.0.1 --pg-port 15432 --pg-user TEST_USER
+```
+
+The harness creates and drops a UUID-named database. It applies every upstream
+migration, seeds legacy tenant/application/profile/gateway/device/key/queue rows,
+applies the five added migrations, verifies LoRaWAN defaults and enum constraints,
+checks an existing uplink outbox row through its delivery migration, rolls back
+the extension and reapplies it. Legacy rows and original columns must survive.
+Rollback deliberately removes native mioty tables/data; it is not a recovery
+procedure for a running mioty deployment. Foreign-key constraints stay enabled.
+
+## Backend and frontend checks
+
+Follow the repository's Nix/Makefile workflow for CI. These focused commands use
+an explicitly selected toolchain and dedicated test services:
+
+```sh
+export TEST_POSTGRESQL_DSN=postgresql://TEST_USER@127.0.0.1:15432/TEST_DATABASE
 export TEST_REDIS_URL=redis://127.0.0.1:16379/15
 export RUST_MIN_STACK=8388608 TZ=UTC
-export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
-export CARGO_TARGET_DIR=/home/meaw/chirpstack-validation/target
+cargo test -p chirpstack --locked --no-default-features --features sqlite mioty -- --test-threads=1
+cargo test -p chirpstack --locked --no-default-features --features postgres mioty -- --test-threads=1
+cargo test -p chirpstack --locked --no-default-features --features sqlite test_device_profile_protocol
+cargo test -p chirpstack --locked --no-default-features --features postgres test_device_profile_protocol
+cargo fmt --all -- --check
+cd api/go && go test ./...
 ```
 
-Tests reset the specified SQL database and flush the specified Redis database.
-These addresses refer only to the isolated test services provisioned for this run.
+In `ui/`, run `pnpm type-check`, `pnpm test` and `pnpm build`. Generate API clients
+first with the language Makefiles under `api/`. Rust protos must match canonical
+protos; grpc-web outputs are generated/ignored. Run real-process integration
+checks using `tools/mioty/e2e.py --chirpstack PATH_TO_SQLITE_BINARY` in a Python
+environment containing the simulator requirements. All fixtures use network
+peers, SQLite, Redis and Mosquitto; no RF is transmitted.
 
-```sh
-cargo +1.98.1 test -p chirpstack --locked --no-default-features --features sqlite mioty -- --test-threads=1
-```
+## Recorded review preparation checks (12 November 2026)
 
-## Final backend outcomes
-
-| Check | Result |
-| --- | --- |
-| Focused mioty SQLite tests | 29 passed |
-| Full SQLite suite, final source | 252 passed, 0 failed; 36.65 s |
-| Full PostgreSQL suite | 252 passed, 0 failed; 61.10 s |
-| Focused mioty PostgreSQL rerun, final source | 29 passed, 0 failed; 7.17 s |
-| Clippy, sqlite and postgres variants | Both passed, with 42 existing/style warnings per main binary run; no warning points at the new RF policy/persistence modules |
-| SQLite backend binary build and `--help` smoke check | Passed |
-| lrwn all-feature unit tests | 172 passed |
-| lrwn_filters all-feature unit tests | 3 passed |
-| lrwn documentation tests | 8 passed |
-| backend unit tests | 6 passed |
-| chirpstack_integration test | 1 passed |
-| chirpstack_api default-feature test build and library documentation tests | Passed; no additional default-feature API unit tests |
-
-The full PostgreSQL run preceded the final removal of the obsolete native write
-to the shared queue's LoRaWAN FCnt column. The final focused PostgreSQL rerun,
-full SQLite rerun, clippy/build and real-process end-to-end check cover that
-cleanup. No LoRaWAN counter logic changed.
-
-Additional executed commands, with the exports above:
-
-```sh
-cargo +1.98.1 test -p chirpstack --locked --no-default-features --features sqlite -- --test-threads=1
-cargo +1.98.1 test -p chirpstack --locked --no-default-features --features postgres -- --test-threads=1
-cargo +1.98.1 test -p chirpstack --locked --no-default-features --features postgres mioty -- --test-threads=1
-cargo +1.98.1 clippy -p chirpstack --locked --no-deps --no-default-features --features sqlite
-cargo +1.98.1 clippy -p chirpstack --locked --no-deps --no-default-features --features postgres
-cargo +1.98.1 build -p chirpstack --locked --no-default-features --features sqlite
-cargo +1.98.1 test -p lrwn -p lrwn_filters --locked --all-features
-cargo +1.98.1 test -p backend -p chirpstack_api -p chirpstack_integration --locked
-```
-
-The first broad SQLite attempt failed at the pre-existing nameless FUOTA device
-fixture, followed by TEST_MUX poison failures (136 passed, 116 failed). Adding the
-fixture name repaired that test; the final full run passes without exclusions.
-One supporting-library command initially used directory name `lrwn-filters`
-instead of Cargo package name `lrwn_filters`; it ran no tests, was corrected, and
-the corrected all-feature run passed.
-
-Full logs and build artifacts remain outside the repository under
-`/home/meaw/chirpstack-validation`. The end-to-end report below is copied into the
-repository so the key result does not depend on those local logs.
-
-## Verified native end-to-end run
-
-Built and ran the real SQLite backend binary with a generated gRPC client, two
-server instances, mTLS Base Station peer, private Redis and Mosquitto MQTT v5:
-
-```sh
-/home/meaw/chirpstack-validation/venv/bin/python tools/mioty/e2e.py \
-  --chirpstack /home/meaw/chirpstack-validation/target/debug/chirpstack \
-  --work-dir /home/meaw/chirpstack-validation/e2e-final
-```
-
-**Passed all 11 checks**, including provisioning/write-only keys, authorization,
-tenant/profile isolation, exclusive gateway ownership, MQTT uplink/downlink,
-cross-process configuration propagation, crash recovery, certificate rotation,
-and the Thailand policy. Five uplinks and two downlinks completed. After selecting
-TH920_925 through the other server instance, an additional queued downlink stayed
-unsent while its uplink reached MQTT with typed mioty counter/raw data and desired
-region metadata. The peer's reported `eu1` profile remained separate: this test is
-not a claim of Thailand RF operation.
-
-The exact retained report is [E2E_REPORT.json](E2E_REPORT.json). This harness uses
-fresh ports/databases, cleans up its processes, and performs no radio transmission.
-Python validation dependencies were installed only in an external WSL venv:
-grpcio/grpcio-tools 1.85.1, paho-mqtt 2.2.0, cryptography 50.0.2, msgpack 1.2.4.
-Mosquitto 2.0.22 was used as the local test broker.
-
-## Completed independent checks
-
-* `cargo fmt --all -- --check` with the pinned toolchain: passed.
-* `git diff --check`: passed (Git prints normal Windows CRLF notices).
-* Byte comparison: canonical gateway/integration protos match Rust proto copies.
-* Windows `python -m unittest discover -s tools/mioty -p test_simulator.py -v`:
-  six passed, one skipped because optional MessagePack was unavailable.
-* WSL `python3 -m unittest discover -s tools/mioty -p test_simulator.py -v`:
-  all seven passed, including MessagePack.
-* Generated grpc-web clients using locked `grpc-tools` 1.13.1 and
-  `protoc-gen-grpc-web` 1.5.0, following api/grpc-web/Makefile arguments.
-* `pnpm install --frozen-lockfile` for api/grpc-web and ui: passed. Reinstalled the
-  local API package after generation without updating locks.
-* `pnpm type-check` and `pnpm build` in ui with final event/gateway protos: passed.
-  Vite reports the existing large JS chunk warning. No frontend source changes.
-
-No hardware certification, physical RF test, exhaustive BSSCI conformance suite,
-live external Service Center adapter, production deployment or generated REST
-gateway runtime test is implied by these checks.
+- API descriptors preserved 448 messages, 1,536 fields, 43 enums and 157 RPCs
+  from upstream `62b1eb9975ee390798d93c5b51e96bac2272ac56`; six wire checks and
+  18 canonical/Rust proto comparisons passed.
+  Negative controls rejected six deliberate breaks: field type, field number,
+  optional presence, RPC signature, RPC options/HTTP mapping and enum value removal.
+- SQLite (14 upstream migrations) and PostgreSQL (31 upstream migrations) each
+  passed populated upgrade, five new migrations, rollback and reapply.
+- Focused native mioty tests: 44 passed per SQL backend. Profile protocol API:
+  one passed per backend. The earlier same-day full suite passed 270 per backend.
+- Regenerated Go and grpc-web clients for the five changed canonical protos;
+  unchanged Go outputs were preserved to avoid compiler/header/comment churn.
+  Go generation used protoc 7.35.1, protoc-gen-go 1.36.11 and
+  protoc-gen-go-grpc 1.6.2. grpc-web used grpc-tools 1.13.1 (protoc 3.19.1) and
+  protoc-gen-grpc-web 1.5.0 with the existing Makefile output options.
+  `go test ./...` compiled every Go API package using Go 1.27.1; those packages
+  have no unit tests. Other downstream language packages were not built.
+- UI type-check, production build and all 110 component tests passed after
+  regeneration, including saving transmit-enabled policy through confirmation.
+  The existing production bundle-size warning remains.
+- Rebuilt the embedded UI binary and disposable Docker image. The container
+  became healthy; all eight smoke checks passed and host HTTP returned 200,
+  including shared LoRaWAN/mioty inventory and decoded MQTT counters 10 and 11.
+- Validation used Rust 1.98.1. The pinned Rust 1.89.0/Nix CI workflow has not been
+  verified by these checks. Full UI lint and physical interoperability remain
+  separate work. See PR_REVIEW.md for remaining integration boundaries.

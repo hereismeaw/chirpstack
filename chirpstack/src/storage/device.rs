@@ -906,7 +906,10 @@ pub async fn list(
 }
 
 #[cfg(feature = "postgres")]
-pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActiveInactive, Error> {
+pub async fn get_active_inactive(
+    tenant_id: &Option<Uuid>,
+    device_type: Option<i16>,
+) -> Result<DevicesActiveInactive, Error> {
     diesel::sql_query(r#"
         with device_active_inactive as (
             select
@@ -919,7 +922,8 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
             inner join application a
                 on d.application_id = a.id
             where
-                $1 is null or a.tenant_id = $1
+                ($1 is null or a.tenant_id = $1)
+                and ($2 is null or d.device_type = $2)
         )
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -929,12 +933,16 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
             device_active_inactive
     "#)
             .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(tenant_id.map(fields::Uuid::from))
+            .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(device_type)
     .get_result(&mut get_async_db_conn().await?).await
     .map_err(|e| Error::from_diesel(e, "".into()))
 }
 
 #[cfg(feature = "sqlite")]
-pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActiveInactive, Error> {
+pub async fn get_active_inactive(
+    tenant_id: &Option<Uuid>,
+    device_type: Option<i16>,
+) -> Result<DevicesActiveInactive, Error> {
     diesel::sql_query(
         r#"
         with device_active_inactive as (
@@ -949,7 +957,8 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
             inner join application a
                 on d.application_id = a.id
             where
-                ?1 is null or a.tenant_id = ?1
+                (?1 is null or a.tenant_id = ?1)
+                and (?2 is null or d.device_type = ?2)
         )
         select
             coalesce(sum(case when last_seen_at is null then 1 end), 0) as never_seen_count,
@@ -962,12 +971,16 @@ pub async fn get_active_inactive(tenant_id: &Option<Uuid>) -> Result<DevicesActi
     .bind::<diesel::sql_types::Nullable<fields::sql_types::Uuid>, _>(
         tenant_id.map(fields::Uuid::from),
     )
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::SmallInt>, _>(device_type)
     .get_result(&mut get_async_db_conn().await?)
     .await
     .map_err(|e| Error::from_diesel(e, "".into()))
 }
 
-pub async fn get_data_rates(tenant_id: &Option<Uuid>) -> Result<Vec<DevicesDataRate>, Error> {
+pub async fn get_data_rates(
+    tenant_id: &Option<Uuid>,
+    device_type: Option<i16>,
+) -> Result<Vec<DevicesDataRate>, Error> {
     let mut q = device::table
         .inner_join(application::table)
         .select((
@@ -980,6 +993,9 @@ pub async fn get_data_rates(tenant_id: &Option<Uuid>) -> Result<Vec<DevicesDataR
 
     if let Some(id) = &tenant_id {
         q = q.filter(application::tenant_id.eq(fields::Uuid::from(id)));
+    }
+    if let Some(device_type) = device_type {
+        q = q.filter(device::device_type.eq(device_type));
     }
 
     q.load(&mut get_async_db_conn().await?)

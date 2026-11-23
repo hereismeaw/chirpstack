@@ -45,7 +45,7 @@ function gateway(): Gateway {
   return gw;
 }
 
-// Response as produced by chirpstack/src/api/gateway.rs get_mioty_rf_config.
+// Synthetic responses exercise both server support and blocker handling.
 function response(config?: MiotyRfConfig, opts: { txSupported?: boolean; bidi?: boolean } = {}) {
   const resp = new GetMiotyRfConfigResponse();
   resp.setDisplayName("Thailand 920–925 MHz (Experimental)");
@@ -173,6 +173,25 @@ describe("MiotyRfPolicy", () => {
     serve(ready);
     render(<MiotyRfPolicy gateway={gateway()} />);
     expect(screen.getByRole("radio", { name: "Transmit-enabled" })).toBeEnabled();
+  });
+
+  it("confirms and saves transmit-enabled without claiming the radio is configured", async () => {
+    const user = userEvent.setup();
+    const ready = response(undefined, { txSupported: true });
+    ready.setTxBlockersList([]);
+    serve(ready);
+    render(<MiotyRfPolicy gateway={gateway()} />);
+
+    await user.click(screen.getByRole("radio", { name: "Transmit-enabled" }));
+    await user.click(screen.getByRole("button", { name: "Select TH920_925 policy" }));
+    expect(await screen.findByText(/Neither mode configures the physical radio/)).toBeInTheDocument();
+    expect(mocks.updateMiotyRfConfig).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Select policy" }));
+    await waitFor(() => expect(mocks.updateMiotyRfConfig).toHaveBeenCalledTimes(1));
+    const config = lastUpdate().getConfig()!;
+    expect(config.getTxEnabled()).toBe(true);
+    expect(config.getChannelsList()).toHaveLength(0);
+    expect(config.hasConductedPowerMdbm()).toBe(false);
   });
 
   it("populates the form from the persisted policy with exact values", async () => {

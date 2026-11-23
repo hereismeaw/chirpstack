@@ -1,5 +1,6 @@
 //! Native MIOTY service center embedded in ChirpStack.
 use crate::api::error::ToStatus;
+use crate::api::helpers::datetime_to_prost_timestamp;
 use crate::{
     config,
     storage::{device, device_queue, mioty},
@@ -22,6 +23,79 @@ pub async fn setup() -> anyhow::Result<()> {
         events::start_outbox();
     }
     Ok(())
+}
+
+/// Session ownership rows returned by one status request.
+const STATUS_SESSION_LIMIT: i64 = 200;
+
+/// Read-only facts about the embedded Service Center and one tenant's inventory.
+/// Configuration and listener state describe the instance answering the request;
+/// sessions and counts come from the shared database.
+pub async fn service_center_status(
+    tenant_id: crate::storage::fields::Uuid,
+) -> Result<api::GetMiotyServiceCenterResponse, Status> {
+    let conf = config::get();
+    let listener = if conf.mioty.enabled {
+        server::listener()
+    } else {
+        None
+    };
+    let summary = mioty::tenant_summary(tenant_id)
+        .await
+        .map_err(|e| e.status())?;
+    let active = crate::storage::mioty_session::active_count(tenant_id)
+        .await
+        .map_err(|e| e.status())?;
+    let rows = crate::storage::mioty_session::list_for_tenant(tenant_id, STATUS_SESSION_LIMIT)
+        .await
+        .map_err(|e| e.status())?;
+    let local = server::local_sessions(tenant_id).await;
+    let now = chrono::Utc::now();
+    Ok(api::GetMiotyServiceCenterResponse {
+        enabled: conf.mioty.enabled,
+        listening: listener.is_some(),
+        service_center_eui: if conf.mioty.enabled {
+            conf.mioty.service_center_eui.to_string()
+        } else {
+            String::new()
+        },
+        listener_port: listener.map_or(0, |address| address.port().into()),
+        bssci_version: server::BSSCI_VERSION.into(),
+        idle_timeout_secs: conf.mioty.idle_timeout_secs.try_into().unwrap_or(u32::MAX),
+        max_frame_size: conf.mioty.max_frame_size.try_into().unwrap_or(u32::MAX),
+        session_lease_secs: crate::storage::mioty_session::LEASE_SECONDS as u32,
+        base_station_count: summary.base_stations as u32,
+        active_session_count: active as u32,
+        end_point_count: summary.end_points as u32,
+        attached_end_point_count: summary.attached_end_points as u32,
+        disabled_end_point_count: summary.disabled_end_points as u32,
+        class_z_end_point_count: summary.class_z_end_points as u32,
+        pending_downlink_count: summary.pending_downlinks as u32,
+        sessions: rows
+            .into_iter()
+            .map(|row| {
+                let active = row.expires_at > now;
+                let properties = row.properties.into_hashmap();
+                api::MiotyBaseStationSession {
+                    gateway_id: row.gateway_id.to_string(),
+                    name: row.name,
+                    active,
+                    lease_expires_at: Some(datetime_to_prost_timestamp(&row.expires_at)),
+                    held_by_this_instance: local.contains(&row.gateway_id),
+                    pending_downlinks: row.pending_downlinks as u32,
+                    last_seen_at: row.last_seen_at.as_ref().map(datetime_to_prost_timestamp),
+                    reported_bssci_version: properties
+                        .get("mioty_bssci_version")
+                        .cloned()
+                        .unwrap_or_default(),
+                    resumed: active
+                        && properties
+                            .get("mioty_session_resumed")
+                            .is_some_and(|value| value == "true"),
+                }
+            })
+            .collect(),
+    })
 }
 
 pub fn enabled() -> Result<(), Status> {

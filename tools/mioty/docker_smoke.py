@@ -19,6 +19,7 @@ def main():
     from api import device_pb2, device_pb2_grpc
     from api import device_profile_pb2, device_profile_pb2_grpc
     from api import gateway_pb2, gateway_pb2_grpc
+    from api import tenant_pb2, tenant_pb2_grpc
 
     with urlopen('http://127.0.0.1:8080/', timeout=10) as response:
         assert response.status == 200
@@ -33,6 +34,16 @@ def main():
         internal = internal_pb2_grpc.InternalServiceStub(channel)
         login = internal.Login(internal_pb2.LoginRequest(email='admin', password='admin'), timeout=10)
         auth = (('authorization', 'Bearer ' + login.jwt),)
+        tenants = tenant_pb2_grpc.TenantServiceStub(channel).List(
+            tenant_pb2.ListTenantsRequest(limit=100), metadata=auth, timeout=10)
+        assert tenants.total_count == 1 and tenants.result[0].id == manifest['tenant_id']
+        assert tenants.result[0].name == 'ChirpStack Demo'
+        gateways = gateway_pb2_grpc.GatewayServiceStub(channel).List(
+            gateway_pb2.ListGatewaysRequest(tenant_id=manifest['tenant_id'], limit=100), metadata=auth, timeout=10)
+        assert {item.gateway_type for item in gateways.result} == {0, 1}
+        devices = device_pb2_grpc.DeviceServiceStub(channel).List(
+            device_pb2.ListDevicesRequest(application_id=manifest['application_id'], limit=100), metadata=auth, timeout=10)
+        assert {item.device_type for item in devices.result} == {0, 1}
         profile = device_profile_pb2_grpc.DeviceProfileServiceStub(channel).Get(
             device_profile_pb2.GetDeviceProfileRequest(id=manifest['profile_id']), metadata=auth, timeout=10)
         assert profile.device_profile.protocol == device_profile_pb2.PROFILE_MIOTY
@@ -45,6 +56,12 @@ def main():
         assert rf.config.profile_id == 'TH920_925' and not rf.config.tx_enabled
         assert rf.tx_supported and not rf.tx_blockers
         assert (rf.min_frequency_hz, rf.max_frequency_hz) == (920000000, 925000000)
+        center = gateway_pb2_grpc.GatewayServiceStub(channel).GetMiotyServiceCenter(
+            gateway_pb2.GetMiotyServiceCenterRequest(tenant_id=manifest['tenant_id']), metadata=auth, timeout=10)
+        assert center.enabled and center.listening and center.listener_port
+        assert center.base_station_count == 1 and center.end_point_count == 1
+        # The simulated Base Station may be reconnecting; a listed session must be the seeded one.
+        assert all(session.gateway_id == manifest['gateway_id'] for session in center.sessions)
         stream = internal.StreamDeviceEvents(
             internal_pb2.StreamDeviceEventsRequest(dev_eui=manifest['device_eui']), metadata=auth, timeout=10)
         try:
@@ -78,8 +95,10 @@ def main():
         client.loop_stop()
     print(json.dumps({'passed': True, 'checks': [
         'HTTP index and production assets', 'Seeded admin login through API relay',
+        'Single tenant and shared application contain both LoRaWAN and mioty inventory',
         'Persisted mioty profile and endpoint; write-only keys',
         'Persisted TH920_925 receive-only policy and blockers',
+        'Service Center listener status and tenant inventory counts',
         'Authorized Live Events stream through API relay',
         'Two consecutive decoded MQTT uplinks through broker relay'],
         'mqtt_counters': counters}, indent=2))

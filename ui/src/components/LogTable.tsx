@@ -69,7 +69,11 @@ function formatTime(time: { seconds: number } | undefined): string {
  * properties (DR / FPort / FCnt) to every uplink; for mioty events these are
  * compatibility defaults, so the row is described from the event body instead.
  */
-export function rowProperties(description: string, properties: [string, string][], view?: EventView): [string, string][] {
+export function rowProperties(
+  description: string,
+  properties: [string, string][],
+  view?: EventView,
+): [string, string][] {
   if (!view || view.protocol !== "mioty" || (description !== "up" && description !== "txack")) {
     return properties;
   }
@@ -126,7 +130,10 @@ function LogTable(props: IProps) {
   );
 
   const typeOptions = useMemo(
-    () => Array.from(new Set(rows.map(r => r.description))).sort().map(t => ({ value: t, label: t })),
+    () =>
+      Array.from(new Set(rows.map(r => r.description)))
+        .sort()
+        .map(t => ({ value: t, label: t })),
     [rows],
   );
   const gatewayOptions = useMemo(
@@ -160,12 +167,12 @@ function LogTable(props: IProps) {
   const copySelected = () => {
     const text = JSON.stringify(selectedJson, null, 2);
     if (!navigator.clipboard) {
-      notification.error({ message: "Clipboard is not available in this browser context", duration: 3 });
+      notification.error({ title: "Clipboard is not available in this browser context", duration: 3 });
       return;
     }
     navigator.clipboard.writeText(text).then(
-      () => notification.success({ message: "Event JSON copied", duration: 2 }),
-      () => notification.error({ message: "Copying to the clipboard was refused", duration: 3 }),
+      () => notification.success({ title: "Event JSON copied", duration: 2 }),
+      () => notification.error({ title: "Copying to the clipboard was refused", duration: 3 }),
     );
   };
 

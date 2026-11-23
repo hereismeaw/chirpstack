@@ -22,9 +22,16 @@ service GatewayService {
     option (google.api.http) = {get: "/api/gateways/{gateway_id}/mioty/rf"};
   }
 
-  // Replace the desired policy. TH920_925 transmission is currently unsupported.
+  // Replace the desired policy. Transmit-enabled permits server-requested
+  // downlinks; it does not configure or verify the Base Station radio.
   rpc UpdateMiotyRfConfig(UpdateMiotyRfConfigRequest) returns (google.protobuf.Empty) {
     option (google.api.http) = {put: "/api/gateways/{gateway_id}/mioty/rf" body: "*"};
+  }
+
+  // Read-only status of the native mioty Service Center embedded in this
+  // server, with the sessions and End Point counts of one tenant.
+  rpc GetMiotyServiceCenter(GetMiotyServiceCenterRequest) returns (GetMiotyServiceCenterResponse) {
+    option (google.api.http) = {get: "/api/mioty/service-center"};
   }
 
   // Create creates the given gateway.
@@ -463,6 +470,8 @@ message MiotyRfChannel {
 message MiotyRfConfig {
   // Only TH920_925 is currently accepted. Empty channels means unconfigured.
   string profile_id = 1;
+  // False blocks server-requested downlinks. True permits scheduling under this
+  // policy; it does not attest hardware support or regulatory compliance.
   bool tx_enabled = 2;
   repeated MiotyRfChannel channels = 3;
   // Milli-dBm, milli-dBi and milli-dB preserve exact integer power arithmetic.
@@ -485,8 +494,70 @@ message GetMiotyRfConfigResponse {
   uint32 min_frequency_hz = 3;
   uint32 max_frequency_hz = 4;
   bool experimental = 5;
+  // Server policy support only, not verified hardware transmission capability.
   bool tx_supported = 6;
+  // Server-side reasons why transmit-enabled mode is unavailable.
   repeated string tx_blockers = 7;
   // Only the authenticated BSSCI bidi declaration is known. No inferred ranges.
   optional bool reported_bidirectional = 8;
+}
+
+message GetMiotyServiceCenterRequest {
+  // Tenant ID (UUID). Sessions and counts are limited to this tenant.
+  string tenant_id = 1;
+}
+
+// Database-backed session ownership of one Base Station. A row exists while a
+// server instance owns the BSSCI connection, or until the lease of a crashed
+// owner is taken over.
+message MiotyBaseStationSession {
+  // Base Station EUI (HEX encoded).
+  string gateway_id = 1;
+  string name = 2;
+  // The ownership lease had not expired when this response was created.
+  bool active = 3;
+  google.protobuf.Timestamp lease_expires_at = 4;
+  // The TLS connection is held by the server instance that answered this
+  // request. With several instances, false can mean another instance owns it.
+  bool held_by_this_instance = 5;
+  // Reserved downlinks whose transmission result is still unknown.
+  uint32 pending_downlinks = 6;
+  google.protobuf.Timestamp last_seen_at = 7;
+  // BSSCI version declared by the Base Station in its last connect. Self-reported.
+  string reported_bssci_version = 8;
+  // The last connect resumed a previous session instead of starting a new one.
+  bool resumed = 9;
+}
+
+message GetMiotyServiceCenterResponse {
+  // Native mioty backend enabled in the configuration of the answering instance.
+  bool enabled = 1;
+  // The BSSCI listener of the answering instance is bound and accepting.
+  bool listening = 2;
+  // Service Center EUI sent to Base Stations (HEX encoded). Empty when disabled.
+  string service_center_eui = 3;
+  // TCP port of the mutually authenticated BSSCI listener. 0 when not listening.
+  uint32 listener_port = 4;
+  // BSSCI version answered by this server.
+  string bssci_version = 5;
+  uint32 idle_timeout_secs = 6;
+  uint32 max_frame_size = 7;
+  // Lifetime of a session ownership lease without renewal.
+  uint32 session_lease_secs = 8;
+
+  // Registered mioty Base Stations of the tenant.
+  uint32 base_station_count = 9;
+  // Base Stations of the tenant with a non-expired ownership lease.
+  uint32 active_session_count = 10;
+  // Registered mioty End Points of the tenant, including disabled ones.
+  uint32 end_point_count = 11;
+  // Enabled End Points that are attached (pre-attached or class Z).
+  uint32 attached_end_point_count = 12;
+  uint32 disabled_end_point_count = 13;
+  uint32 class_z_end_point_count = 14;
+  // Reserved downlinks of the tenant whose result is still unknown.
+  uint32 pending_downlink_count = 15;
+  // Ownership rows ordered by Base Station EUI. At most 200 are returned;
+  // active_session_count is not limited.
+  repeated MiotyBaseStationSession sessions = 16;
 }

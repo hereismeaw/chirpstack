@@ -1,5 +1,37 @@
 # mioty continuation handoff
 
+## Shared demo tenant — user-requested follow-up
+
+The user confirmed the demo should expose one tenant for LoRaWAN and mioty.
+Before exposing the UI, `e2e.py --serve-ui` removes temporary authorization-test
+tenants and the empty migration-seeded tenant, then renames the retained tenant
+to **ChirpStack Demo** and its shared application to **Demo Application**. It adds
+explicitly labeled LoRaWAN inventory examples without a connected radio alongside
+the live mioty peer. Standalone E2E checks retain multi-tenant authorization tests.
+Rebuilt/recreated the demo; all eight smoke checks passed, including one tenant
+and both device/gateway protocol types together. MQTT counters 7 and 8 passed.
+Read current IDs from `/data/current.json`; previous run IDs below are historical.
+
+## Codex continuation — 12 November 2026, afternoon (Asia/Bangkok)
+
+Rebuilt the current UI and SQLite binary with embedded assets, rebuilt the local
+Docker image, and recreated the isolated disposable demo. It is healthy at
+http://127.0.0.1:8080/ (`admin` / `admin`). The new Service Center API is included
+in the running image. All seven container smoke checks passed; Windows HTTP
+returned 200. See [DOCKER_DEMO_SMOKE_REPORT.json](DOCKER_DEMO_SMOKE_REPORT.json).
+Tenant for this run: `cdf90fd4-455c-4069-9c91-b0b38b59fe72`; IDs change on restart.
+
+Current-source checks passed: 270 tests per SQL backend (SQLite 42.89 s,
+PostgreSQL 61.95 s), 109 UI tests, UI type-check and production build. Fixed
+outstanding Rust formatting in the working tree.
+Clippy passed on both SQL variants with 32 project warnings per binary run;
+`cargo fmt --check` and `git diff --check` passed as well. Logs are outside the repository
+at `/home/meaw/chirpstack-validation/resume-*.log`. Computer-use exposed no
+browser surfaces, so this continuation adds API/asset checks but no visual QA.
+Preserved all previous uncommitted work and generated Go changes; no commit or
+push. The older transaction/multicast/FUOTA backlog in the Thai handover is stale;
+use the implementation and current tests rather than that historical list.
+
 ## Session resume — 12 November 2026 (Asia/Bangkok), server restored
 
 Resumed the newest Claude and Codex sessions for this repository, then restored the local demo.
@@ -9,7 +41,7 @@ Resumed the newest Claude and Codex sessions for this repository, then restored 
 - The demo container had been left **unhealthy**. `e2e.py` failed on `device.FlushQueue` (`0 bytes read on a total of 12 expected bytes`) before `--serve-ui`, so ports 8080/1884 were closed while the container stayed up. `docker compose -f compose.mioty-demo.yml restart demo` created a new disposable fixture. After restart the container was **healthy** and `http://127.0.0.1:8080/` returned HTTP 200 (531 bytes). This run’s IDs are in the container file `/data/current.json` (tenant `4270292b-2ed9-4f98-9a1c-a67b2204904e`, gateway `04e59c5dda8c0057`, device `482ad1a83e23673b`). They change on every start. MQTT for this demo is `localhost:1884`.
 - The image was not rebuilt. Source edits after the image build are not in the running UI. No commit, deploy, or user-database migration was made. Browser click-through was not done in this resume. The FlushQueue failure was not root-caused; a later start can hit it again and take the UI down the same way.
 
-Next code step, if the Service Center screen is still wanted: add a read-only tenant-scoped API for listener/config facts that are not already on `ListGateways` / `GetMiotyRfConfig`, then a page next to `MiotyNetwork`, then rebuild the demo with `tools/mioty/Start-Demo.ps1`. Do not invent BSSCI fields or label this an external Service Center.
+**Done later the same day (uncommitted):** the read-only `GatewayService.GetMiotyServiceCenter` API (contract in [API_CONTRACT.md](API_CONTRACT.md)) and the `/tenants/:tenantId/mioty/service-center` page. Session ends of authenticated Base Stations are now logged at INFO/WARN with their cause. The demo's uplink loop reconnects after a lost session instead of failing the fixture. Validation: 258 Rust tests on each SQL backend, 108 UI tests, 14/14 real-process checks ([SERVICE_CENTER_E2E_REPORT.json](SERVICE_CENTER_E2E_REPORT.json)), 7/7 Docker smoke checks and a headless-Edge check of the page with no console errors. The earlier `FlushQueue` failure was not reproduced or root-caused; the new session logs are there to capture it.
 
 ## Latest UI continuation checkpoint — 12 November 2026
 

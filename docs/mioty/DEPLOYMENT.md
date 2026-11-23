@@ -21,7 +21,7 @@ idle_timeout_secs = 180
 ```
 
 Use the existing gateway CA configuration/provisioning API, as documented in
-`MIOTY.md`. Server certificates must match the hostname used by the peer. Generate
+[the mioty guide](../../MIOTY.md). Server certificates must match the hostname used by the peer. Generate
 a client certificate for the registered mioty gateway EUI. Protect CA/server/client
 private keys with service-account filesystem permissions. This backend does not
 introduce encrypted-at-rest endpoint keys; use protected database access and
@@ -45,15 +45,17 @@ Before simulating Thailand, issue `UpdateMiotyRfConfig` with:
 ```
 
 Select the policy on all Base Stations serving these endpoints. Verify Get
-returns the selected policy and blockers. Uplinks should appear in the usual
+returns the selected policy, server TX support and any blockers (currently empty).
+Uplinks should appear in the usual
 application integration; queued downlinks remain unsent. Inspect the new mioty
 event fields and per-RX regional-policy metadata. This does not configure a real
 Base Station into physical receive-only mode; do that separately at its driver.
 
-Unknown physical hardware/profile combinations cannot enable TX. A future driver
-must report verified capabilities independently from this desired policy, apply
-and read back a supported plan, and enforce power/spectrum-access rules. There is
-no generic BSSCI retuning packet in this milestone.
+The server also accepts `txEnabled=true`, which permits downlink scheduling under
+the selected policy. This remains accepted with empty channels or absent power
+values and does not verify physical hardware/profile compatibility. Hardware
+configuration/readback and power/spectrum-access enforcement are outside this
+desired-policy model. There is no generic BSSCI retuning packet in this implementation.
 
 Use structured backend logs, queue/outbox state and the monitoring endpoint to
 diagnose rejected messages, retained delivery failures and blocked reservations.

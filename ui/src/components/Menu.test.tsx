@@ -14,6 +14,10 @@ describe("multi-protocol navigation", () => {
       </MemoryRouter>,
     );
     expect(screen.getByRole("link", { name: "mioty Network" })).toHaveAttribute("href", `/tenants/${tenant}/mioty`);
+    expect(screen.getByRole("link", { name: "mioty Service Center" })).toHaveAttribute(
+      "href",
+      `/tenants/${tenant}/mioty/service-center`,
+    );
     expect(screen.getByRole("link", { name: "Network health" })).toHaveAttribute(
       "href",
       `/tenants/${tenant}/network-health`,
@@ -35,5 +39,7 @@ describe("multi-protocol navigation", () => {
       ),
     ).toBe("tenant-applications");
     expect(selectedKeyForPath("/regions/eu868")).toBe("ns-regions");
+    expect(selectedKeyForPath(`/tenants/${tenant}/mioty`)).toBe("tenant-mioty");
+    expect(selectedKeyForPath(`/tenants/${tenant}/mioty/service-center`)).toBe("tenant-mioty-service-center");
   });
 });

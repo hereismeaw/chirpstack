@@ -33,9 +33,17 @@ pub(super) async fn deliver_events() -> Result<()> {
         // Decode, aggregation and integration calls all share a deadline shorter
         // than the SQL lease. One bad event must not stop the rest of the batch.
         match tokio::time::timeout(Duration::from_secs(30), deliver(&event)).await {
-            Ok(Ok(())) => mioty::delete_event(event.id).await?,
-            _ => {
-                tracing::warn!(event_id = %event.id, kind = %event.kind, "MIOTY event delivery failed; event retained")
+            Ok(Ok(())) => {
+                super::metrics::event_delivery(&event.kind, true);
+                mioty::delete_event(event.id).await?
+            }
+            Ok(Err(err)) => {
+                super::metrics::event_delivery(&event.kind, false);
+                tracing::warn!(event_id = %event.id, kind = %event.kind, error = %format!("{err:#}"), "MIOTY event delivery failed; event retained")
+            }
+            Err(_) => {
+                super::metrics::event_delivery(&event.kind, false);
+                tracing::warn!(event_id = %event.id, kind = %event.kind, "MIOTY event delivery timed out; event retained")
             }
         }
     }
@@ -61,10 +69,10 @@ async fn deliver(event: &mioty::Event) -> Result<()> {
                         .collect()
                 }
                 .await;
-                if let Ok(rx) = aggregate {
-                    if !rx.is_empty() {
-                        payload.rx_info = rx;
-                    }
+                if let Ok(rx) = aggregate
+                    && !rx.is_empty()
+                {
+                    payload.rx_info = rx;
                 }
             }
             integration::_uplink_event(application_id, &vars, &payload).await

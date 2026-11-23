@@ -29,6 +29,7 @@ import ApplicationLoader from "../applications/ApplicationLoader";
 
 import NetworkHealth from "./NetworkHealth";
 import MiotyNetwork from "../mioty/MiotyNetwork";
+import MiotyServiceCenter from "../mioty/MiotyServiceCenter";
 
 function TenantLoader() {
   const [tenant, setTenant] = useState<Tenant | undefined>(undefined);
@@ -77,8 +78,9 @@ function TenantLoader() {
       <Route path="/applications/create" element={<CreateApplication tenant={tenant} />} />
       <Route path="/applications/:applicationId/*" element={<ApplicationLoader tenant={tenant} />} />
 
-      <Route path="/network-health" element={<NetworkHealth tenant={tenant} />} />
+      <Route path="/network-health" element={<NetworkHealth key={tenant.getId()} tenant={tenant} />} />
       <Route path="/mioty" element={<MiotyNetwork tenant={tenant} />} />
+      <Route path="/mioty/service-center" element={<MiotyServiceCenter tenant={tenant} />} />
 
       <Route path="/*" element={<TenantLayout tenant={tenant} />} />
     </Routes>

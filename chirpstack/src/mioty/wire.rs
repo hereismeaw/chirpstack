@@ -169,4 +169,82 @@ mod tests {
         assert!(read(&mut oversized.as_slice(), 1024).await.is_err());
         assert!(read(&mut &b"wrongmagic!!"[..], 1024).await.is_err());
     }
+
+    fn frame(payload: &[u8]) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        out.extend((payload.len() as u32).to_le_bytes());
+        out.extend(payload);
+        out
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_frames_and_payloads() {
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty frame", frame(b"")),
+            ("header only", MAGIC.to_vec()),
+            ("truncated header", b"MIOTYB01\x05\0".to_vec()),
+            (
+                "truncated payload",
+                frame(b"{\"command\":\"ping\"}")[..20].to_vec(),
+            ),
+            ("invalid JSON", frame(b"{\"command\":")),
+            ("JSON array", frame(b"[1,2,3]")),
+            ("JSON with trailing data", frame(b"{\"opId\":1} {}")),
+            ("JSON top-level string", frame(b"\"ping\"")),
+            ("MessagePack array", frame(&[0x91, 0x01])),
+            ("MessagePack trailing bytes", frame(&[0x80, 0x00])),
+            ("MessagePack integer key", frame(&[0x81, 0x01, 0x01])),
+            (
+                "MessagePack extension",
+                frame(&[0x81, 0xa1, b'x', 0xd4, 0x01, 0x00]),
+            ),
+            (
+                "MessagePack invalid UTF-8",
+                frame(&[0x81, 0xa1, b'x', 0xa1, 0xff]),
+            ),
+            (
+                "MessagePack truncated map",
+                frame(&[0x82, 0xa1, b'x', 0x01]),
+            ),
+        ];
+        for (name, input) in cases {
+            assert!(
+                read(&mut input.as_slice(), 1024).await.is_err(),
+                "accepted {name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn deeply_nested_payloads_fail_without_exhausting_the_stack() {
+        // Fits the default 1 MiB frame limit; must be rejected, not overflow the stack.
+        for payload in [
+            [b"{\"a\":".as_slice(), &[b'['; 100_000]].concat(),
+            [&[0x81, 0xa1, b'a'][..], &[0x91; 100_000]].concat(),
+        ] {
+            assert!(
+                read(&mut frame(&payload).as_slice(), 1024 * 1024)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn field_helpers_reject_wrong_types_and_ranges() {
+        let value = json!({
+            "negative": -1, "float": 1.5, "text": "1", "flag": 1,
+            "bytes": [1, 256], "signed": [-1], "short": [1, 2],
+        });
+        assert!(uint(&value, "negative").is_err());
+        assert!(uint(&value, "float").is_err());
+        assert!(int(&value, "text").is_err());
+        assert!(int(&value, "missing").is_err());
+        assert!(boolean(&value, "flag").is_err());
+        assert!(bytes(&value, "bytes", None).is_err());
+        assert!(bytes(&value, "signed", None).is_err());
+        assert!(bytes(&value, "short", Some(16)).is_err());
+        assert!(bytes(&value, "text", None).is_err());
+        assert_eq!(bytes(&value, "short", Some(2)).unwrap(), vec![1, 2]);
+    }
 }

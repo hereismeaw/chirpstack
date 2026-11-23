@@ -15,6 +15,7 @@ import {
   RadarChartOutlined,
   HeartOutlined,
   ClusterOutlined,
+  CloudServerOutlined,
   ProfileOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
@@ -118,6 +119,11 @@ export function buildMenuItems(isAdmin: boolean, tenantId: string): MenuItems {
       icon: <ClusterOutlined />,
       label: <Link to={`/tenants/${tenantId}/mioty`}>mioty Network</Link>,
     });
+    networks.push({
+      key: "tenant-mioty-service-center",
+      icon: <CloudServerOutlined />,
+      label: <Link to={`/tenants/${tenantId}/mioty/service-center`}>mioty Service Center</Link>,
+    });
   }
 
   const system: MenuItems = [];
@@ -191,6 +197,9 @@ export function selectedKeyForPath(path: string): string {
   if (/\/tenants\/[\w-]{36}\/mioty.*/g.exec(path)) {
     key = "tenant-mioty";
   }
+  if (/\/tenants\/[\w-]{36}\/mioty\/service-center.*/g.exec(path)) {
+    key = "tenant-mioty-service-center";
+  }
   if (/\/tenants\/[\w-]{36}\/users.*/g.exec(path)) {
     key = "tenant-users";
   }
@@ -249,7 +258,7 @@ function SideMenu() {
 
   const onTenantSelect = (value: string) => {
     SessionStore.setTenantId(value);
-    navigate(`/tenants/${value}`);
+    void navigate(`/tenants/${value}`);
   };
 
   const parseLocation = useCallback(() => {

@@ -2,12 +2,14 @@
 use super::{
     error::Error,
     fields, get_async_db_conn,
-    schema::{application, device, device_queue_item, mioty_device, mioty_downlink, mioty_event},
+    schema::{
+        application, device, device_queue_item, gateway, mioty_device, mioty_downlink, mioty_event,
+    },
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::RunQueryDsl;
 use lrwn::EUI64;
 
 #[derive(Queryable, Insertable, AsChangeset, Clone, PartialEq)]
@@ -46,15 +48,7 @@ pub async fn update(
     preserve_application_key: bool,
 ) -> Result<super::device::Device, Error> {
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<super::device::Device, Error, _>(async |conn| {
-        // Acquire SQLite's writer lock before reading a snapshot. Otherwise a
-        // concurrent session/outbox write can make the later read-to-write
-        // upgrade fail with SQLITE_BUSY_SNAPSHOT despite the busy timeout.
-        #[cfg(feature = "sqlite")]
-        diesel::update(mioty_device::table.find(ep.dev_eui))
-            .set(mioty_device::dev_eui.eq(ep.dev_eui))
-            .execute(conn)
-            .await?;
+    write_transaction!(conn, super::device::Device, async |conn| {
         let query = mioty_device::table.find(ep.dev_eui);
         #[cfg(feature = "postgres")]
         let query = query.for_update();
@@ -146,7 +140,7 @@ pub async fn reserve_downlink_with_lease(
 ) -> Result<Option<(Downlink, super::device_queue::DeviceQueueItem)>, Error> {
     let eui = ep.dev_eui;
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<_, Error, _>(async |conn| {
+    write_transaction!(conn, _, async |conn| {
         super::mioty_session::fence(conn, gateway_id, lease).await?;
         if !super::mioty_rf::permits_tx_with_conn(conn, gateway_id).await? {
             crate::mioty::metrics::tx_blocked();
@@ -238,7 +232,7 @@ pub async fn gateway_has_pending(gateway_id: EUI64) -> Result<bool, Error> {
 
 pub async fn flush_queue(eui: EUI64) -> Result<(), Error> {
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<(), Error, _>(async |conn| {
+    write_transaction!(conn, (), async |conn| {
         // Serialize with reservations before checking and deleting queue entries.
         diesel::update(mioty_device::table.find(eui))
             .set(mioty_device::dev_eui.eq(eui))
@@ -266,7 +260,7 @@ pub async fn flush_queue(eui: EUI64) -> Result<(), Error> {
 
 pub async fn delete_device(eui: EUI64) -> Result<(), Error> {
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<(), Error, _>(async |conn| {
+    write_transaction!(conn, (), async |conn| {
         diesel::update(mioty_device::table.find(eui))
             .set(mioty_device::dev_eui.eq(eui))
             .execute(conn)
@@ -306,7 +300,7 @@ pub async fn finish_downlink_with_lease(
     lease: Option<&super::mioty_session::Lease>,
 ) -> Result<(), Error> {
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<(), Error, _>(async |conn| {
+    write_transaction!(conn, (), async |conn| {
         super::mioty_session::fence(conn, dl.gateway_id, lease).await?;
         let deleted = diesel::delete(
             mioty_downlink::table
@@ -349,7 +343,7 @@ pub async fn reset_gateway_downlinks_with_lease(
     lease: Option<&super::mioty_session::Lease>,
 ) -> Result<(), Error> {
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<(), Error, _>(async |conn| {
+    write_transaction!(conn, (), async |conn| {
         super::mioty_session::fence(conn, gateway_id, lease).await?;
         let items: Vec<Downlink> = mioty_downlink::table
             .filter(mioty_downlink::gateway_id.eq(gateway_id))
@@ -404,7 +398,7 @@ pub async fn accept_event_with_lease(
     lease: Option<&super::mioty_session::Lease>,
 ) -> Result<bool, Error> {
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<bool, Error, _>(async |conn| {
+    write_transaction!(conn, bool, async |conn| {
         super::mioty_session::fence(conn, gateway_id, lease).await?;
         let changed = diesel::update(
             mioty_device::table
@@ -494,10 +488,146 @@ pub async fn for_tenant(tenant_id: fields::Uuid) -> Result<Vec<Endpoint>, Error>
         .await?)
 }
 
+/// Inventory counts of one tenant for read-only status display.
+#[derive(Debug, Default, PartialEq)]
+pub struct TenantSummary {
+    pub base_stations: i64,
+    pub end_points: i64,
+    pub attached_end_points: i64,
+    pub disabled_end_points: i64,
+    pub class_z_end_points: i64,
+    pub pending_downlinks: i64,
+}
+
+pub async fn tenant_summary(tenant_id: fields::Uuid) -> Result<TenantSummary, Error> {
+    let mut conn = get_async_db_conn().await?;
+    let end_points = || {
+        mioty_device::table
+            .inner_join(device::table.inner_join(application::table))
+            .filter(application::tenant_id.eq(tenant_id))
+    };
+    Ok(TenantSummary {
+        base_stations: gateway::table
+            .filter(gateway::tenant_id.eq(tenant_id))
+            .filter(gateway::gateway_type.eq(1))
+            .count()
+            .get_result(&mut conn)
+            .await?,
+        end_points: end_points().count().get_result(&mut conn).await?,
+        attached_end_points: end_points()
+            .filter(device::is_disabled.eq(false))
+            .filter(mioty_device::attached.eq(true))
+            .count()
+            .get_result(&mut conn)
+            .await?,
+        disabled_end_points: end_points()
+            .filter(device::is_disabled.eq(true))
+            .count()
+            .get_result(&mut conn)
+            .await?,
+        class_z_end_points: end_points()
+            .filter(mioty_device::ep_class.eq("Z"))
+            .count()
+            .get_result(&mut conn)
+            .await?,
+        pending_downlinks: mioty_downlink::table
+            .filter(
+                mioty_downlink::gateway_id.eq_any(
+                    gateway::table
+                        .select(gateway::gateway_id)
+                        .filter(gateway::tenant_id.eq(tenant_id)),
+                ),
+            )
+            .count()
+            .get_result(&mut conn)
+            .await?,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::storage::{self, device_queue, gateway};
+
+    #[tokio::test]
+    async fn summaries_filter_by_technology() {
+        let _guard = crate::test::prepare().await;
+        let (dev, _, gw) = fixture().await;
+        let tenant_id = Some(gw.tenant_id.into());
+        storage::device::create(storage::device::Device {
+            dev_eui: EUI64::from_be_bytes([4; 8]),
+            application_id: dev.application_id,
+            device_profile_id: dev.device_profile_id,
+            name: "lorawan".into(),
+            last_seen_at: Some(Utc::now()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for id in [5u8, 6] {
+            gateway::create(gateway::Gateway {
+                gateway_id: EUI64::from_be_bytes([id; 8]),
+                tenant_id: gw.tenant_id,
+                name: format!("lorawan {id}"),
+                stats_interval_secs: 30,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        gateway::partial_update(
+            gw.gateway_id,
+            &gateway::GatewayChangeset {
+                last_seen_at: Some(Some(Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let gateways = |t| gateway::get_counts_by_state(&tenant_id, t);
+        let all = gateways(None).await.unwrap();
+        assert_eq!(
+            all.online_count + all.offline_count + all.never_seen_count,
+            3
+        );
+        let mioty = gateways(Some(1)).await.unwrap();
+        assert_eq!(
+            (
+                mioty.online_count,
+                mioty.offline_count,
+                mioty.never_seen_count
+            ),
+            (1, 0, 0)
+        );
+        let lorawan = gateways(Some(0)).await.unwrap();
+        assert_eq!(
+            (
+                lorawan.online_count,
+                lorawan.offline_count,
+                lorawan.never_seen_count
+            ),
+            (0, 0, 2)
+        );
+        let devices = |t| storage::device::get_active_inactive(&tenant_id, t);
+        let total = |c: storage::device::DevicesActiveInactive| {
+            c.active_count + c.inactive_count + c.never_seen_count
+        };
+        assert_eq!(total(devices(None).await.unwrap()), 2);
+        let mioty = devices(Some(1)).await.unwrap();
+        assert_eq!((mioty.never_seen_count, total(mioty)), (1, 1));
+        let lorawan = devices(Some(0)).await.unwrap();
+        assert_eq!((lorawan.active_count, total(lorawan)), (1, 1));
+        // Another tenant sees nothing of either technology.
+        let other = Some(uuid::Uuid::new_v4());
+        assert_eq!(
+            total(
+                storage::device::get_active_inactive(&other, Some(1))
+                    .await
+                    .unwrap()
+            ),
+            0
+        );
+    }
 
     pub(crate) async fn fixture() -> (super::super::device::Device, Endpoint, gateway::Gateway) {
         crate::integration::set_mock().await;

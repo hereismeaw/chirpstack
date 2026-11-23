@@ -79,7 +79,15 @@ async def run():
         CURRENT.unlink(missing_ok=True)
         for server in servers:
             server.close()
-            await server.wait_closed()
+            # wait_closed() waits for every relayed connection. An open browser
+            # tab would otherwise keep a failed demo container running without
+            # its ports instead of letting it exit.
+            if hasattr(server, "close_clients"):
+                server.close_clients()
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
         if child.returncode is None:
             (directory / "stop-ui").touch()
             try:

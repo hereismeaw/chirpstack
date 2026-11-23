@@ -8,7 +8,7 @@
 //
 // The validation mirrors chirpstack/src/mioty/rf.rs. It exists to give the
 // operator immediate feedback; the backend remains the authority and repeats
-// every check. Nothing in this file can enable transmission.
+// every check. These conversion helpers do not configure the physical radio.
 
 export const MAX_CHANNELS = 128;
 
@@ -60,7 +60,9 @@ function parseScaledDecimal(
 
 function formatScaled(value: number, fractionDigits: number, minFractionDigits: number): string {
   const negative = value < 0;
-  const digits = Math.abs(value).toString().padStart(fractionDigits + 1, "0");
+  const digits = Math.abs(value)
+    .toString()
+    .padStart(fractionDigits + 1, "0");
   const whole = digits.slice(0, digits.length - fractionDigits);
   let fraction = digits.slice(digits.length - fractionDigits);
   while (fraction.length > minFractionDigits && fraction.endsWith("0")) {
@@ -175,7 +177,10 @@ export function validateChannel(ch: Channel, band: Band): string | undefined {
  * Validates a channel list. The returned array has one entry per channel
  * (undefined = valid); `list` carries errors that concern the list as a whole.
  */
-export function validateChannels(channels: Channel[], band: Band): { perChannel: (string | undefined)[]; list?: string } {
+export function validateChannels(
+  channels: Channel[],
+  band: Band,
+): { perChannel: (string | undefined)[]; list?: string } {
   const seen = new Set<number>();
   const perChannel = channels.map(ch => {
     const err = validateChannel(ch, band);

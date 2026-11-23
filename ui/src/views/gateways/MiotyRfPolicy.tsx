@@ -321,7 +321,7 @@ function RfPolicyEditor(props: IProps) {
               label="Operating mode"
               extra={
                 txSupported
-                  ? "The server validates all policy conditions again before accepting a transmit-enabled policy."
+                  ? "Receive-only blocks server-requested downlinks. Transmit-enabled permits scheduling after policy validation; it does not configure the radio or verify hardware support or regulatory compliance."
                   : "Transmit-enabled is unavailable: the server reports no transmission support for this profile. While this policy is selected, the server sends no downlinks through this Base Station; queued downlinks stay queued."
               }
               style={{ marginBottom: 0 }}
@@ -566,8 +566,9 @@ function RfPolicyEditor(props: IProps) {
               title={`Select the ${TH_PROFILE_ID} policy for this Base Station?`}
               description={
                 <div style={{ maxWidth: 420 }}>
-                  Once selected, the server stops sending downlinks and other server-requested transmissions through
-                  this Base Station. The policy can be edited afterwards, but the API offers no way to remove it.
+                  Receive-only blocks server-requested downlinks through this Base Station. Transmit-enabled permits
+                  scheduling under the saved policy. Neither mode configures the physical radio. The policy can be
+                  edited afterwards, but the API offers no way to remove it.
                 </div>
               }
               okText="Select policy"

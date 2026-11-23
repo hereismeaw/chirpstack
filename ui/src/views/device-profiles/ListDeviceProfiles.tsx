@@ -7,10 +7,7 @@ import type {
   ListDeviceProfilesResponse,
   DeviceProfileListItem,
 } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
-import {
-  ListDeviceProfilesRequest,
-  ProfileProtocol,
-} from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
+import { ListDeviceProfilesRequest, ProfileProtocol } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
 import type { Tenant } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
 import { Region } from "@chirpstack/chirpstack-api-grpc-web/common/common_pb";
 

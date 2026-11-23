@@ -6,7 +6,11 @@ import { Space, Breadcrumb, Card, Button, Menu } from "antd";
 
 import type { Tenant } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
 import type { Gateway, GetGatewayResponse } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
-import { GetGatewayRequest, DeleteGatewayRequest, GatewayType } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+import {
+  GetGatewayRequest,
+  DeleteGatewayRequest,
+  GatewayType,
+} from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 
 import GatewayStore from "../../stores/GatewayStore";
 import DeleteConfirm from "../../components/DeleteConfirm";
@@ -55,7 +59,7 @@ function GatewayLayout(props: IProps) {
     req.setGatewayId(gatewayId!);
 
     GatewayStore.delete(req, () => {
-      navigate(`/tenants/${props.tenant.getId()}/gateways`);
+      void navigate(`/tenants/${props.tenant.getId()}/gateways`);
     });
   };
 
@@ -149,7 +153,16 @@ function GatewayLayout(props: IProps) {
           ].filter(item => (isMioty ? item.key !== "frames" : item.key !== "rf"))}
         />
         <Routes>
-          <Route path="/" element={isMioty ? <MiotyGatewayDashboard gateway={gw} lastSeenAt={lastSeenAt} /> : <GatewayDashboard gateway={gw} lastSeenAt={lastSeenAt} />} />
+          <Route
+            path="/"
+            element={
+              isMioty ? (
+                <MiotyGatewayDashboard gateway={gw} lastSeenAt={lastSeenAt} />
+              ) : (
+                <GatewayDashboard gateway={gw} lastSeenAt={lastSeenAt} />
+              )
+            }
+          />
           <Route path="/edit" element={<EditGateway gateway={gw} />} />
           <Route path="/certificate" element={<GatewayCertificate gateway={gw} />} />
           {!isMioty && <Route path="/frames" element={<GatewayFrames gateway={gw} />} />}

@@ -7,10 +7,8 @@ import { Scanner } from "@yudiel/react-qr-scanner";
 import type { IDetectedBarcode } from "@yudiel/react-qr-scanner";
 
 import { GetDeviceProfileByProfileIdRequest } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
-import {
-  GetDeviceProfileByProfileIdResponse,
-  DeviceProfile,
-} from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
+import type { GetDeviceProfileByProfileIdResponse } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
+import { DeviceProfile } from "@chirpstack/chirpstack-api-grpc-web/api/device_profile_pb";
 import type { Tenant } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
 import { Device, DeviceType, MiotyDevice } from "@chirpstack/chirpstack-api-grpc-web/api/device_pb";
 
@@ -30,7 +28,7 @@ interface IProps {
 
 function DeviceForm(props: IProps) {
   const [form] = Form.useForm();
-  const deviceType = Form.useWatch("deviceType", form) ?? props.initialValues.getDeviceType();
+  const deviceType = Form.useWatch<DeviceType | undefined>("deviceType", form) ?? props.initialValues.getDeviceType();
   const isMioty = deviceType === DeviceType.MIOTY_DEVICE;
   const [showScanner, setShowScanner] = useState(false);
   const [deviceProfileId, setDeviceProfileId] = useState<string | null>(null);
@@ -80,10 +78,10 @@ function DeviceForm(props: IProps) {
     props.onFinish(d);
   };
 
-  const onScannerError = (e: any) => {
+  const onScannerError = (e: unknown) => {
     notification.error({
-      message: "Error",
-      description: e,
+      title: "Error",
+      description: e instanceof Error ? e.message : String(e),
       duration: 3,
     });
   };
@@ -98,7 +96,7 @@ function DeviceForm(props: IProps) {
     const barcodeBits = barcode.split(":");
     if (!barcode.startsWith("LW:D0") || barcodeBits.length < 5) {
       notification.error({
-        message: "Error",
+        title: "Error",
         description: "Invalid QR code",
         duration: 3,
       });
@@ -160,12 +158,14 @@ function DeviceForm(props: IProps) {
               />
             </Col>
             <Col span={12}>
-              {!isMioty && <EuiInput
-                label="Join EUI (EUI64)"
-                name="joinEui"
-                tooltip="The Join EUI will be automatically set / updated on OTAA. However, in some cases this field must be configured before OTAA (e.g. OTAA using a Relay)."
-                disabled={props.disabled}
-              />}
+              {!isMioty && (
+                <EuiInput
+                  label="Join EUI (EUI64)"
+                  name="joinEui"
+                  tooltip="The Join EUI will be automatically set / updated on OTAA. However, in some cases this field must be configured before OTAA (e.g. OTAA using a Relay)."
+                  disabled={props.disabled}
+                />
+              )}
             </Col>
           </Row>
           <DeviceProfileSelect

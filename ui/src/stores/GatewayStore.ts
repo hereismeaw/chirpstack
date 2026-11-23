@@ -24,6 +24,8 @@ import type {
   GetMiotyRfConfigRequest,
   GetMiotyRfConfigResponse,
   UpdateMiotyRfConfigRequest,
+  GetMiotyServiceCenterRequest,
+  GetMiotyServiceCenterResponse,
 } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 
 import type { RpcError } from "grpc-web";
@@ -47,7 +49,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Gateway created",
+        title: "Gateway created",
         duration: 3,
       });
 
@@ -74,7 +76,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Gateway updated",
+        title: "Gateway updated",
         duration: 3,
       });
 
@@ -90,7 +92,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Gateway deleted",
+        title: "Gateway deleted",
         duration: 3,
       });
 
@@ -178,7 +180,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Relay Gateway updated",
+        title: "Relay Gateway updated",
         duration: 3,
       });
 
@@ -194,7 +196,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "Relay Gateway deleted",
+        title: "Relay Gateway deleted",
         duration: 3,
       });
 
@@ -223,6 +225,25 @@ class GatewayStore extends EventEmitter {
     });
   };
 
+  // Read-only status of the native mioty Service Center for one tenant.
+  getMiotyServiceCenter = (
+    req: GetMiotyServiceCenterRequest,
+    callbackFunc: (resp: GetMiotyServiceCenterResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.getMiotyServiceCenter(req, SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        if (errorFunc) {
+          errorFunc(err);
+        }
+        return;
+      }
+
+      callbackFunc(resp);
+    });
+  };
+
   updateMiotyRfConfig = (
     req: UpdateMiotyRfConfigRequest,
     callbackFunc: () => void,
@@ -238,7 +259,7 @@ class GatewayStore extends EventEmitter {
       }
 
       notification.success({
-        message: "RF policy updated",
+        title: "RF policy updated",
         duration: 3,
       });
 

@@ -36,11 +36,11 @@ function CreateDevice(props: IProps) {
       DeviceProfileStore.get(req, (resp: GetDeviceProfileResponse) => {
         const dp = resp.getDeviceProfile()!;
         if (obj.getDeviceType() !== DeviceType.MIOTY_DEVICE && dp.getSupportsOtaa()) {
-          navigate(
+          void navigate(
             `/tenants/${props.tenant.getId()}/applications/${props.application.getId()}/devices/${obj.getDevEui()}/keys`,
           );
         } else {
-          navigate(
+          void navigate(
             `/tenants/${props.tenant.getId()}/applications/${props.application.getId()}/devices/${obj.getDevEui()}`,
           );
         }

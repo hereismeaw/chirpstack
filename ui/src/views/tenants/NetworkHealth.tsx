@@ -6,15 +6,21 @@ import type { ColumnsType } from "antd/es/table";
 
 import type { Tenant } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
 import type { GatewayListItem, ListGatewaysResponse } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
-import { GatewayState, GatewayType, ListGatewaysRequest } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+import { GatewayType, ListGatewaysRequest } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 import type {
   ApplicationListItem,
   ListApplicationsResponse,
 } from "@chirpstack/chirpstack-api-grpc-web/api/application_pb";
 import { ListApplicationsRequest } from "@chirpstack/chirpstack-api-grpc-web/api/application_pb";
 import { DeviceType } from "@chirpstack/chirpstack-api-grpc-web/api/device_pb";
-import type { GetDevicesSummaryResponse } from "@chirpstack/chirpstack-api-grpc-web/api/internal_pb";
-import { GetDevicesSummaryRequest } from "@chirpstack/chirpstack-api-grpc-web/api/internal_pb";
+import type {
+  GetDevicesSummaryResponse,
+  GetGatewaysSummaryResponse,
+} from "@chirpstack/chirpstack-api-grpc-web/api/internal_pb";
+import {
+  GetDevicesSummaryRequest,
+  GetGatewaysSummaryRequest,
+} from "@chirpstack/chirpstack-api-grpc-web/api/internal_pb";
 
 import PageHeader from "../../components/PageHeader";
 import ProtocolTag from "../../components/ProtocolTag";
@@ -24,14 +30,23 @@ import ApplicationStore from "../../stores/ApplicationStore";
 import InternalStore from "../../stores/InternalStore";
 import { baseStationInfo } from "../../lib/baseStation";
 import type { Protocol } from "../../lib/protocol";
-import { gatewayNoun, gatewayProtocol } from "../../lib/protocol";
+import { gatewayNoun } from "../../lib/protocol";
 import { format_dt_from_secs, useTitle } from "../helpers";
 import { StateBadge } from "../mioty/MiotyNetwork";
 
-// Upper bounds of what this overview loads. Larger tenants see a notice
-// instead of silently incomplete totals.
-export const GATEWAY_LIMIT = 1000;
+// Upper bounds of the lists this overview shows. Totals come from server-side
+// summaries and are never limited; larger lists show a notice.
+export const BASE_STATION_LIMIT = 1000;
 export const APPLICATION_LIMIT = 100;
+
+const GATEWAY_TYPES: Record<Protocol, GatewayType> = {
+  lorawan: GatewayType.LORAWAN,
+  mioty: GatewayType.MIOTY,
+};
+const DEVICE_TYPES: Record<Protocol, DeviceType> = {
+  lorawan: DeviceType.LORAWAN_DEVICE,
+  mioty: DeviceType.MIOTY_DEVICE,
+};
 
 interface IProps {
   tenant: Tenant;
@@ -43,23 +58,13 @@ export interface StateCounts {
   neverSeen: number;
 }
 
-/** Tallies gateways / Base Stations by technology and state. */
-export function countByProtocol(items: GatewayListItem.AsObject[]): Record<Protocol, StateCounts> {
-  const counts: Record<Protocol, StateCounts> = {
-    lorawan: { online: 0, offline: 0, neverSeen: 0 },
-    mioty: { online: 0, offline: 0, neverSeen: 0 },
-  };
-  for (const item of items) {
-    const c = counts[gatewayProtocol(item.gatewayType)];
-    if (item.state === GatewayState.ONLINE) {
-      c.online += 1;
-    } else if (item.state === GatewayState.OFFLINE) {
-      c.offline += 1;
-    } else {
-      c.neverSeen += 1;
-    }
-  }
-  return counts;
+export function stateCounts(resp: GetGatewaysSummaryResponse): StateCounts {
+  return { online: resp.getOnlineCount(), offline: resp.getOfflineCount(), neverSeen: resp.getNeverSeenCount() };
+}
+
+/** Registered devices of one technology: every device is active, inactive or never seen. */
+export function deviceTotal(resp: GetDevicesSummaryResponse): number {
+  return resp.getActiveCount() + resp.getInactiveCount() + resp.getNeverSeenCount();
 }
 
 interface DeviceCounts {
@@ -105,8 +110,10 @@ function NetworkHealth(props: IProps) {
   const tenantId = props.tenant.getId();
   useTitle("Tenants", props.tenant.getName(), "Network health");
 
-  const [gateways, setGateways] = useState<GatewayListItem.AsObject[] | undefined>(undefined);
-  const [gatewayTotal, setGatewayTotal] = useState<number>(0);
+  const [gatewayStates, setGatewayStates] = useState<Partial<Record<Protocol, StateCounts>>>({});
+  const [deviceTotals, setDeviceTotals] = useState<Partial<Record<Protocol, number>>>({});
+  const [baseStations, setBaseStations] = useState<GatewayListItem.AsObject[] | undefined>(undefined);
+  const [baseStationTotal, setBaseStationTotal] = useState<number>(0);
   const [devices, setDevices] = useState<GetDevicesSummaryResponse | undefined>(undefined);
   const [applications, setApplications] = useState<ApplicationListItem.AsObject[] | undefined>(undefined);
   const [applicationTotal, setApplicationTotal] = useState<number>(0);
@@ -115,14 +122,35 @@ function NetworkHealth(props: IProps) {
   useEffect(() => {
     let active = true;
 
+    for (const protocol of ["lorawan", "mioty"] as Protocol[]) {
+      const gwSummary = new GetGatewaysSummaryRequest();
+      gwSummary.setTenantId(tenantId);
+      gwSummary.setGatewayType(GATEWAY_TYPES[protocol]);
+      InternalStore.getGatewaysSummary(gwSummary, (resp: GetGatewaysSummaryResponse) => {
+        if (active) {
+          setGatewayStates(prev => ({ ...prev, [protocol]: stateCounts(resp) }));
+        }
+      });
+
+      const devSummary = new GetDevicesSummaryRequest();
+      devSummary.setTenantId(tenantId);
+      devSummary.setDeviceType(DEVICE_TYPES[protocol]);
+      InternalStore.getDevicesSummary(devSummary, (resp: GetDevicesSummaryResponse) => {
+        if (active) {
+          setDeviceTotals(prev => ({ ...prev, [protocol]: deviceTotal(resp) }));
+        }
+      });
+    }
+
     const gwReq = new ListGatewaysRequest();
     gwReq.setTenantId(tenantId);
-    gwReq.setLimit(GATEWAY_LIMIT);
+    gwReq.setGatewayType(GatewayType.MIOTY);
+    gwReq.setLimit(BASE_STATION_LIMIT);
     GatewayStore.list(gwReq, (resp: ListGatewaysResponse) => {
       if (active) {
         const obj = resp.toObject();
-        setGateways(obj.resultList);
-        setGatewayTotal(obj.totalCount);
+        setBaseStations(obj.resultList);
+        setBaseStationTotal(obj.totalCount);
       }
     });
 
@@ -161,15 +189,6 @@ function NetworkHealth(props: IProps) {
       active = false;
     };
   }, [tenantId]);
-
-  const byProtocol = gateways ? countByProtocol(gateways) : undefined;
-  const baseStations = (gateways ?? []).filter(g => g.gatewayType === GatewayType.MIOTY);
-
-  const countsComplete =
-    applications !== undefined &&
-    applications.every(a => deviceCounts[a.id]?.lorawan !== undefined && deviceCounts[a.id]?.mioty !== undefined);
-  const total = (protocol: Protocol) =>
-    (applications ?? []).reduce((sum, a) => sum + (deviceCounts[a.id]?.[protocol] ?? 0), 0);
 
   const pending = <Typography.Text type="secondary">…</Typography.Text>;
 
@@ -214,7 +233,9 @@ function NetworkHealth(props: IProps) {
       title: "Connection reported by server",
       key: "connection",
       render: (_text, record) =>
-        baseStationInfo(record.propertiesMap).status ?? <Typography.Text type="secondary">Not reported</Typography.Text>,
+        baseStationInfo(record.propertiesMap).status ?? (
+          <Typography.Text type="secondary">Not reported</Typography.Text>
+        ),
     },
     {
       title: "Last seen",
@@ -244,20 +265,12 @@ function NetworkHealth(props: IProps) {
         title="Network health"
       />
 
-      {gatewayTotal > GATEWAY_LIMIT && (
-        <Alert
-          type="warning"
-          showIcon
-          title={`Gateway figures cover the first ${GATEWAY_LIMIT} of ${gatewayTotal} gateways and Base Stations of this tenant.`}
-        />
-      )}
-
       <Row gutter={[24, 24]}>
         <Col xs={24} lg={8}>
-          <StateCard protocol="lorawan" counts={byProtocol?.lorawan} />
+          <StateCard protocol="lorawan" counts={gatewayStates.lorawan} />
         </Col>
         <Col xs={24} lg={8}>
-          <StateCard protocol="mioty" counts={byProtocol?.mioty} />
+          <StateCard protocol="mioty" counts={gatewayStates.mioty} />
         </Col>
         <Col xs={24} lg={8}>
           <Card title="Device activity (all technologies)" loading={devices === undefined} style={{ height: "100%" }}>
@@ -281,16 +294,14 @@ function NetworkHealth(props: IProps) {
       <Card
         title="Registered devices by technology"
         extra={
-          applications !== undefined && (
-            <Space size="large">
-              <span>
-                LoRaWAN: <strong>{countsComplete ? total("lorawan") : "…"}</strong>
-              </span>
-              <span>
-                mioty: <strong>{countsComplete ? total("mioty") : "…"}</strong>
-              </span>
-            </Space>
-          )
+          <Space size="large">
+            <span>
+              LoRaWAN: <strong>{deviceTotals.lorawan ?? "…"}</strong>
+            </span>
+            <span>
+              mioty: <strong>{deviceTotals.mioty ?? "…"}</strong>
+            </span>
+          </Space>
         }
       >
         {applicationTotal > APPLICATION_LIMIT && (
@@ -298,7 +309,7 @@ function NetworkHealth(props: IProps) {
             style={{ marginBottom: 16 }}
             type="warning"
             showIcon
-            title={`Showing the first ${APPLICATION_LIMIT} of ${applicationTotal} applications. Totals cover the listed applications only.`}
+            title={`Showing the first ${APPLICATION_LIMIT} of ${applicationTotal} applications. The totals above include all applications.`}
           />
         )}
         <Table<ApplicationListItem.AsObject>
@@ -316,11 +327,19 @@ function NetworkHealth(props: IProps) {
       </Card>
 
       <Card title="mioty Base Station connections" extra={<Link to={`/tenants/${tenantId}/mioty`}>mioty Network</Link>}>
+        {baseStationTotal > BASE_STATION_LIMIT && (
+          <Alert
+            style={{ marginBottom: 16 }}
+            type="warning"
+            showIcon
+            title={`Showing the first ${BASE_STATION_LIMIT} of ${baseStationTotal} Base Stations. The state counts above include all of them.`}
+          />
+        )}
         <Table<GatewayListItem.AsObject>
           size="small"
           rowKey="gatewayId"
-          loading={gateways === undefined}
-          dataSource={baseStations}
+          loading={baseStations === undefined}
+          dataSource={baseStations ?? []}
           columns={baseStationColumns}
           pagination={false}
           locale={{ emptyText: "No mioty Base Stations are registered for this tenant" }}
@@ -335,9 +354,12 @@ function NetworkHealth(props: IProps) {
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 0 }}>
           Server-wide counters are exported through the existing Prometheus endpoint and are not available in this
-          interface: <code>mioty_uplink_handled_total</code>, <code>mioty_uplink_rejected_total</code> and{" "}
-          <code>mioty_rf_tx_blocked_total</code> (downlinks withheld by a regional RF policy), next to the existing ChirpStack
-          metrics.
+          interface: <code>mioty_uplink_handled_total</code>, <code>mioty_uplink_rejected_total</code>,{" "}
+          <code>mioty_rf_tx_blocked_total</code> (downlinks withheld by a regional RF policy),{" "}
+          <code>mioty_bssci_connections_total</code>, <code>mioty_bssci_sessions_ended_total</code>,{" "}
+          <code>mioty_bssci_active_sessions</code> and <code>mioty_event_delivery_total</code> (integration delivery by
+          result), next to the existing ChirpStack metrics. The current Base Station sessions are shown on the{" "}
+          <Link to={`/tenants/${tenantId}/mioty/service-center`}>mioty Service Center</Link> page.
         </Typography.Paragraph>
       </Card>
     </Space>

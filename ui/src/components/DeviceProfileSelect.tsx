@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import type React from "react";
+import { useState, useEffect } from "react";
 
 import { Cascader, Form } from "antd";
 
@@ -49,7 +50,11 @@ export function tenantProfileOptions(profiles: DeviceProfileListItem[], protocol
     .filter(p => protocol !== "lorawan" || !isMiotyProfile(p))
     .map(p => ({
       type: "profile",
-      label: isMiotyProfile(p) ? `${p.getName()} (mioty)` : protocol === "mioty" ? `${p.getName()} (LoRaWAN)` : p.getName(),
+      label: isMiotyProfile(p)
+        ? `${p.getName()} (mioty)`
+        : protocol === "mioty"
+          ? `${p.getName()} (LoRaWAN)`
+          : p.getName(),
       value: p.getId(),
       isLeaf: true,
     }));
@@ -269,7 +274,12 @@ function DeviceProfileSelect(props: IProps) {
       name={props.name}
       tooltip={props.tooltip}
     >
-      <Cascader aria-label={props.label} options={dpOptions} loadData={loadDeviceProfileData} disabled={props.disabled} />
+      <Cascader
+        aria-label={props.label}
+        options={dpOptions}
+        loadData={loadDeviceProfileData}
+        disabled={props.disabled}
+      />
     </Form.Item>
   );
 }

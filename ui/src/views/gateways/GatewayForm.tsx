@@ -11,7 +11,7 @@ import { onFinishFailed } from "../helpers";
 import EuiInput from "../../components/EuiInput";
 import Map, { Marker } from "../../components/Map";
 import LocationStore from "../../stores/LocationStore";
-import type { DragEndEvent } from "leaflet";
+import type { DragEndEvent, Marker as LeafletMarker } from "leaflet";
 
 interface IProps {
   initialValues: Gateway;
@@ -22,7 +22,8 @@ interface IProps {
 
 function GatewayForm(props: IProps) {
   const [form] = Form.useForm();
-  const gatewayType = Form.useWatch("gatewayType", form) ?? props.initialValues.getGatewayType();
+  const gatewayType =
+    Form.useWatch<GatewayType | undefined>("gatewayType", form) ?? props.initialValues.getGatewayType();
   const isMioty = gatewayType === GatewayType.MIOTY;
   const [latValue, setLatValue] = useState<number>(0);
   const [lonValue, setLonValue] = useState<number>(0);
@@ -91,7 +92,7 @@ function GatewayForm(props: IProps) {
   };
 
   const updateLocation = (e: DragEndEvent) => {
-    const loc = e.target.getLatLng();
+    const loc = (e.target as LeafletMarker).getLatLng();
     setLatValue(loc.lat);
     setLonValue(loc.lng);
     setLocationFields(loc.lat, loc.lng);
@@ -129,9 +130,9 @@ function GatewayForm(props: IProps) {
               description={
                 <>
                   Register the Base Station EUI, generate its TLS client certificate, and point its Service Center
-                  (BSSCI) connection at this server. A LoRaWAN concentrator cannot receive mioty: only register
-                  hardware that implements a mioty Base Station. A device that hosts both a LoRaWAN gateway and a
-                  mioty Base Station is registered as two entries, one per technology, each with its own EUI.
+                  (BSSCI) connection at this server. A LoRaWAN concentrator cannot receive mioty: only register hardware
+                  that implements a mioty Base Station. A device that hosts both a LoRaWAN gateway and a mioty Base
+                  Station is registered as two entries, one per technology, each with its own EUI.
                 </>
               }
             />

@@ -17,7 +17,7 @@ vi.mock("../../components/DeviceProfileSelect", async () => {
   const { Form } = await import("antd");
   const { useEffect } = await import("react");
   return {
-    default: (props: { name: string; protocol?: string }) => {
+    default: function MockDeviceProfileSelect(props: { name: string; protocol?: string }) {
       const form = Form.useFormInstance();
       mocks.profileSelectProps(props);
       useEffect(() => {

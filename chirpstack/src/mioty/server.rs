@@ -32,6 +32,30 @@ use crate::{
 
 const MAX_PENDING: usize = 128;
 const OP_TIMEOUT: Duration = Duration::from_secs(30);
+/// BSSCI version answered in `conRsp`.
+pub const BSSCI_VERSION: &str = "1.0.0";
+
+/// Address of this process's accepting listener, for read-only status display.
+static LISTENER: std::sync::RwLock<Option<std::net::SocketAddr>> = std::sync::RwLock::new(None);
+
+pub fn listener() -> Option<std::net::SocketAddr> {
+    *LISTENER.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_listener(address: Option<std::net::SocketAddr>) {
+    *LISTENER.write().unwrap_or_else(|e| e.into_inner()) = address;
+}
+
+/// Base Stations of a tenant whose TLS connection is held by this process.
+pub async fn local_sessions(tenant_id: crate::storage::fields::Uuid) -> Vec<EUI64> {
+    SESSIONS
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, handle)| handle.tenant_id == tenant_id)
+        .map(|(eui, _)| *eui)
+        .collect()
+}
 
 struct Handle {
     id: Uuid,
@@ -70,9 +94,6 @@ pub async fn disconnect(eui: EUI64) {
 
 pub async fn reconcile(eui: EUI64) {
     broadcast(eui, false).await;
-}
-pub async fn detach(eui: EUI64) {
-    broadcast(eui, true).await;
 }
 
 async fn broadcast(eui: EUI64, detach: bool) {
@@ -160,16 +181,22 @@ pub async fn start(conf: &config::Mioty) -> Result<std::net::SocketAddr> {
     let conf = conf.clone();
     let limit = Arc::new(Semaphore::new(conf.max_connections));
     tracing::info!(bind = %address, "Starting native MIOTY BSSCI listener");
+    set_listener(Some(address));
     tokio::spawn(async move {
         loop {
             let (socket, peer) = match listener.accept().await {
                 Ok(v) => v,
                 Err(err) => {
                     tracing::error!(error = %err, "MIOTY accept failed");
+                    // Do not keep reporting a listener that stopped accepting.
+                    if self::listener() == Some(address) {
+                        set_listener(None);
+                    }
                     break;
                 }
             };
             let Ok(permit) = limit.clone().try_acquire_owned() else {
+                super::metrics::connection(super::metrics::Connection::Capacity);
                 drop(socket);
                 continue;
             };
@@ -180,7 +207,17 @@ pub async fn start(conf: &config::Mioty) -> Result<std::net::SocketAddr> {
                 // The timeout closes the connection, so cancellation cannot leave a partial frame in use.
                 let result = async {
                     let stream =
-                        timeout(Duration::from_secs(10), acceptor.accept(socket)).await??;
+                        match timeout(Duration::from_secs(10), acceptor.accept(socket)).await {
+                            Ok(Ok(stream)) => stream,
+                            Ok(Err(err)) => {
+                                super::metrics::connection(super::metrics::Connection::TlsFailed);
+                                return Err(err.into());
+                            }
+                            Err(err) => {
+                                super::metrics::connection(super::metrics::Connection::TlsFailed);
+                                return Err(err.into());
+                            }
+                        };
                     connection(stream, &conf).await
                 }
                 .await;
@@ -272,27 +309,69 @@ async fn connection(
     mut stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     conf: &config::Mioty,
 ) -> Result<()> {
-    let peer = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|v| v.first())
-        .context("missing gateway certificate")?
-        .as_ref()
-        .to_vec();
-    let (con, encoding) =
-        timeout(OP_TIMEOUT, wire::read(&mut stream, conf.max_frame_size)).await??;
-    let eui = validate_connect(&con)?;
-    let gw = gateway::get(&eui).await?;
-    validate_certificate(&gw, &peer)?;
-    let lease = mioty_session::acquire(eui)
-        .await?
-        .context("gateway already has an active owner")?;
+    let admitted = async {
+        let peer = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|v| v.first())
+            .context("missing gateway certificate")?
+            .as_ref()
+            .to_vec();
+        let (con, encoding) =
+            timeout(OP_TIMEOUT, wire::read(&mut stream, conf.max_frame_size)).await??;
+        let eui = validate_connect(&con)?;
+        let gw = gateway::get(&eui).await?;
+        validate_certificate(&gw, &peer)?;
+        let lease = mioty_session::acquire(eui)
+            .await?
+            .context("gateway already has an active owner")?;
+        Ok::<_, anyhow::Error>((peer, con, encoding, gw, lease))
+    }
+    .await;
+    let (peer, con, encoding, gw, lease) = match admitted {
+        Ok(v) => v,
+        Err(err) => {
+            super::metrics::connection(super::metrics::Connection::Rejected);
+            return Err(err);
+        }
+    };
+    let eui = gw.gateway_id;
+    super::metrics::connection(super::metrics::Connection::Accepted);
+    let active = super::metrics::ActiveSession::start();
     let result = owned_connection(stream, conf, &gw, &peer, &con, encoding, &lease).await;
     if let Err(err) = mioty_session::release(&lease).await {
         tracing::debug!(error=%err,"MIOTY lease release failed");
     }
+    // The reason an authenticated session ended must be visible at default log
+    // levels. Unauthenticated peers stay at debug in the accept loop.
+    match &result {
+        Ok(()) => {
+            tracing::info!(gateway_id = %eui, "MIOTY Base Station session closed");
+            active.end(super::metrics::SessionEnd::Closed);
+        }
+        Err(err) if peer_disconnected(err) => {
+            tracing::info!(gateway_id = %eui, "MIOTY Base Station disconnected");
+            active.end(super::metrics::SessionEnd::Disconnected);
+        }
+        Err(err) => {
+            tracing::warn!(gateway_id = %eui, error = %format!("{err:#}"), "MIOTY Base Station session ended with an error");
+            active.end(super::metrics::SessionEnd::Error);
+        }
+    }
     result
+}
+
+/// The transport ended without a protocol or server-side failure.
+fn peer_disconnected(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<std::io::Error>().is_some_and(|err| {
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+        )
+    })
 }
 
 async fn owned_connection(
@@ -324,7 +403,7 @@ async fn owned_connection(
     let mut state = previous.map_or_else(Session::default, |old| old.state);
     state.lease = Some(lease.clone());
     state.bidirectional = wire::boolean(con, "bidi")?;
-    send(&mut stream, &json!({"command":"conRsp","opId":0,"version":"1.0.0", "scEui":u64::from_be_bytes(conf.service_center_eui.to_be_bytes()),"snResume":resumed,"snScUuid":sc_uuid.as_bytes()}), encoding).await?;
+    send(&mut stream, &json!({"command":"conRsp","opId":0,"version":BSSCI_VERSION, "scEui":u64::from_be_bytes(conf.service_center_eui.to_be_bytes()),"snResume":resumed,"snScUuid":sc_uuid.as_bytes()}), encoding).await?;
     let (complete, enc) =
         timeout(OP_TIMEOUT, wire::read(&mut stream, conf.max_frame_size)).await??;
     anyhow::ensure!(
@@ -367,7 +446,7 @@ async fn owned_connection(
     });
     let mut may_resume = false;
     let result = async {
-        seen(&gw).await?;
+        seen(gw).await?;
         let mut properties = gateway::get(&eui).await?.properties.into_hashmap();
         properties.insert("mioty_bidi".into(), state.bidirectional.to_string());
         connect_properties(con, resumed, &mut properties);
@@ -375,7 +454,7 @@ async fn owned_connection(
             properties: Some(crate::storage::fields::KeyValue::new(properties)),
             ..Default::default()
         }).await?;
-        connection_status(&gw, "online").await?;
+        connection_status(gw, "online").await?;
         if !resumed { mioty::reset_gateway_downlinks_with_lease(eui, Some(lease)).await?; }
         state.reconcile_all(&mut writer, gw, encoding).await?;
         let mut revision = mioty_session::renew(lease).await?;
@@ -389,8 +468,7 @@ async fn owned_connection(
                     let (value, enc) = match frame.context("MIOTY reader stopped")? {
                         Ok(value)=>value,
                         Err(err)=> {
-                            may_resume=err.downcast_ref::<std::io::Error>().is_some_and(|err|matches!(err.kind(),
-                                std::io::ErrorKind::UnexpectedEof|std::io::ErrorKind::ConnectionReset|std::io::ErrorKind::ConnectionAborted));
+                            may_resume=peer_disconnected(&err);
                             return Err(err);
                         }
                     };
@@ -398,15 +476,15 @@ async fn owned_connection(
                     // Recheck ownership and certificate after CRUD / certificate rotation.
                     let current = gateway::get(&eui).await?;
                     anyhow::ensure!(current.tenant_id == gw.tenant_id, "gateway tenant changed");
-                    validate_certificate(&current, &peer)?;
-                    state.message(&mut writer, &gw, value, encoding).await?;
-                    seen(&gw).await?;
+                    validate_certificate(&current, peer)?;
+                    state.message(&mut writer, gw, value, encoding).await?;
+                    seen(gw).await?;
                 }
                 control = control_rx.recv() => match control {
                     None => break,
                     Some(Control::Detach(eui)) => { state.remove(&mut writer, eui, encoding).await?; }
                     Some(Control::Reconcile(eui)) => {
-                        match uplink::endpoint(&gw, eui).await {
+                        match uplink::endpoint(gw, eui).await {
                             Ok((_, ep)) if ep.attached => { state.propagate(&mut writer, &ep, encoding).await?; }
                             _ => { state.remove(&mut writer, eui, encoding).await?; }
                         }
@@ -439,21 +517,16 @@ async fn owned_connection(
         if let Err(err) = connection_status(gw, "offline").await {
             tracing::debug!(error=%err,"MIOTY disconnect status update failed");
         }
-        if may_resume
-            && state.pending.is_empty()
-            && state.inbound.is_empty()
-            && state.backlog.is_empty()
-        {
+        if may_resume && state.quiescent() {
             let mut cache = RESUMABLE.lock().await;
             cache.retain(|_, old| old.disconnected.elapsed() < Duration::from_secs(180));
-            if cache.len() >= conf.max_connections {
-                if let Some(oldest) = cache
+            if cache.len() >= conf.max_connections
+                && let Some(oldest) = cache
                     .iter()
                     .min_by_key(|(_, old)| old.disconnected)
                     .map(|(eui, _)| *eui)
-                {
-                    cache.remove(&oldest);
-                }
+            {
+                cache.remove(&oldest);
             }
             state.lease = None;
             cache.insert(
@@ -527,6 +600,12 @@ struct Session {
 }
 
 impl Session {
+    /// No operation is outstanding in either direction. Only such a session may
+    /// be resumed: an unanswered request cannot be matched after a reconnect.
+    fn quiescent(&self) -> bool {
+        self.pending.is_empty() && self.inbound.is_empty() && self.backlog.is_empty()
+    }
+
     async fn initiate<W: AsyncWrite + Unpin>(
         &mut self,
         writer: &mut W,
@@ -634,20 +713,20 @@ impl Session {
                 "error for unknown operation"
             );
             wire::int(&value, "code")?;
-            if let Some((request, _)) = pending {
-                if request["command"] == "dlDataQue" {
-                    let dl = mioty::pending_downlink(uplink::eui(&request)?).await?;
-                    let (dev, _) = uplink::endpoint(gw, dl.dev_eui).await?;
-                    super::events::downlink_result(
-                        gw,
-                        &dev,
-                        &dl,
-                        "rejected",
-                        None,
-                        self.lease.as_ref(),
-                    )
-                    .await?;
-                }
+            if let Some((request, _)) = pending
+                && request["command"] == "dlDataQue"
+            {
+                let dl = mioty::pending_downlink(uplink::eui(&request)?).await?;
+                let (dev, _) = uplink::endpoint(gw, dl.dev_eui).await?;
+                super::events::downlink_result(
+                    gw,
+                    &dev,
+                    &dl,
+                    "rejected",
+                    None,
+                    self.lease.as_ref(),
+                )
+                .await?;
             }
             if let Some(next) = self.backlog.pop_front() {
                 self.initiate(writer, next, enc).await?;
@@ -903,6 +982,311 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Decode every frame the session wrote.
+    async fn frames(out: &[u8]) -> Vec<Value> {
+        let mut input = out;
+        let mut values = Vec::new();
+        while !input.is_empty() {
+            values.push(wire::read(&mut input, 1 << 20).await.unwrap().0);
+        }
+        values
+    }
+
+    fn status_rsp(id: i64) -> Value {
+        json!({"command":"statusRsp","opId":id,"code":0,"message":"ok","time":1,"dutyCycle":0.5})
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_operations() {
+        let gw = gateway::Gateway::default();
+        for (name, message) in [
+            ("missing command", json!({"opId":1})),
+            ("non-string command", json!({"command":1,"opId":1})),
+            ("missing opId", json!({"command":"ping"})),
+            ("textual opId", json!({"command":"ping","opId":"1"})),
+            ("fractional opId", json!({"command":"ping","opId":1.5})),
+            ("zero opId", json!({"command":"ping","opId":0})),
+            (
+                "unknown SC response",
+                json!({"command":"statusRsp","opId":-1}),
+            ),
+            (
+                "error for unknown operation",
+                json!({"command":"error","opId":5,"code":1}),
+            ),
+            (
+                "completion for unknown operation",
+                json!({"command":"pingCmp","opId":7}),
+            ),
+            (
+                "errorAck for unknown operation",
+                json!({"command":"errorAck","opId":7}),
+            ),
+        ] {
+            let mut state = Session::default();
+            let mut out = Vec::new();
+            assert!(
+                state
+                    .message(&mut out, &gw, message, Encoding::Json)
+                    .await
+                    .is_err(),
+                "accepted {name}"
+            );
+            assert!(state.quiescent(), "{name} left state behind");
+        }
+    }
+
+    #[tokio::test]
+    async fn validates_responses_to_server_operations() {
+        let gw = gateway::Gateway::default();
+        let mut state = Session::default();
+        let mut out = Vec::new();
+        state
+            .initiate(&mut out, json!({"command":"status"}), Encoding::Json)
+            .await
+            .unwrap();
+        assert_eq!(
+            frames(&out).await,
+            vec![json!({"command":"status","opId":-1})]
+        );
+        for invalid in [
+            json!({"command":"pingRsp","opId":-1}),
+            json!({"command":"statusRsp","opId":-1,"code":0,"message":"ok","time":1,"dutyCycle":1.5}),
+            json!({"command":"statusRsp","opId":-1,"code":0,"message":7,"time":1,"dutyCycle":0.5}),
+            json!({"command":"statusRsp","opId":-1,"code":0,"message":"ok","dutyCycle":0.5}),
+        ] {
+            assert!(
+                state
+                    .message(&mut out, &gw, invalid, Encoding::Json)
+                    .await
+                    .is_err()
+            );
+        }
+        // Rejected responses do not consume the pending operation.
+        assert_eq!(state.pending.len(), 1);
+        out.clear();
+        state
+            .message(&mut out, &gw, status_rsp(-1), Encoding::Json)
+            .await
+            .unwrap();
+        assert_eq!(
+            frames(&out).await,
+            vec![json!({"command":"statusCmp","opId":-1})]
+        );
+        assert!(state.quiescent());
+        // A response to an already completed operation is rejected.
+        assert!(
+            state
+                .message(&mut out, &gw, status_rsp(-1), Encoding::Json)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_gateway_operations_get_an_error_not_a_disconnect() {
+        let gw = gateway::Gateway::default();
+        let mut state = Session::default();
+        let mut out = Vec::new();
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"att","opId":1}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+        let written = frames(&out).await;
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["command"], "error");
+        assert_eq!(written[0]["opId"], 1);
+        assert_eq!(written[0]["code"], 95);
+        assert!(!state.quiescent());
+        // Only errorAck completes an error response.
+        assert!(
+            state
+                .message(
+                    &mut out,
+                    &gw,
+                    json!({"command":"attCmp","opId":1}),
+                    Encoding::Json
+                )
+                .await
+                .is_err()
+        );
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"errorAck","opId":1}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+        assert!(state.quiescent());
+    }
+
+    #[tokio::test]
+    async fn server_operation_overflow_is_queued_in_order() {
+        let gw = gateway::Gateway::default();
+        let mut state = Session::default();
+        let mut out = Vec::new();
+        for _ in 0..MAX_PENDING + 2 {
+            state
+                .initiate(&mut out, json!({"command":"status"}), Encoding::Json)
+                .await
+                .unwrap();
+        }
+        assert_eq!(frames(&out).await.len(), MAX_PENDING);
+        assert_eq!(state.pending.len(), MAX_PENDING);
+        assert_eq!(state.backlog.len(), 2);
+        // Completing one operation sends the oldest backlog item with the next ID.
+        out.clear();
+        state
+            .message(&mut out, &gw, status_rsp(-1), Encoding::Json)
+            .await
+            .unwrap();
+        let next = -(MAX_PENDING as i64) - 1;
+        assert_eq!(
+            frames(&out).await,
+            vec![
+                json!({"command":"statusCmp","opId":-1}),
+                json!({"command":"status","opId":next}),
+            ]
+        );
+        assert_eq!(state.backlog.len(), 1);
+        // A gateway error also frees a slot and drains the backlog.
+        out.clear();
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"error","opId":-2,"code":1}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            frames(&out).await,
+            vec![
+                json!({"command":"status","opId":next - 1}),
+                json!({"command":"errorAck","opId":-2}),
+            ]
+        );
+        assert!(state.backlog.is_empty());
+        assert!(!state.quiescent());
+    }
+
+    #[tokio::test]
+    async fn gateway_operation_overflow_is_rejected() {
+        let gw = gateway::Gateway::default();
+        let mut state = Session::default();
+        let mut out = Vec::new();
+        for id in 1..=MAX_PENDING as i64 {
+            state
+                .message(
+                    &mut out,
+                    &gw,
+                    json!({"command":"ping","opId":id}),
+                    Encoding::Json,
+                )
+                .await
+                .unwrap();
+        }
+        // Responses never completed by the gateway are bounded.
+        let next = MAX_PENDING as i64 + 1;
+        assert!(
+            state
+                .message(
+                    &mut out,
+                    &gw,
+                    json!({"command":"ping","opId":next}),
+                    Encoding::Json
+                )
+                .await
+                .is_err()
+        );
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"pingCmp","opId":1}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"ping","opId":next}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sessions_with_outstanding_operations_are_not_resumable() {
+        let gw = gateway::Gateway::default();
+        let mut out = Vec::new();
+        let mut state = Session::default();
+        assert!(state.quiescent());
+        // Unanswered server request.
+        state
+            .initiate(&mut out, json!({"command":"status"}), Encoding::Json)
+            .await
+            .unwrap();
+        assert!(!state.quiescent());
+        state
+            .message(&mut out, &gw, status_rsp(-1), Encoding::Json)
+            .await
+            .unwrap();
+        assert!(state.quiescent());
+        // Gateway request answered, completion not yet received.
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"ping","opId":1}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+        assert!(!state.quiescent());
+        state
+            .message(
+                &mut out,
+                &gw,
+                json!({"command":"pingCmp","opId":1}),
+                Encoding::Json,
+            )
+            .await
+            .unwrap();
+        assert!(state.quiescent());
+        // Backlogged request that was never sent.
+        state.backlog.push_back(json!({"command":"status"}));
+        assert!(!state.quiescent());
+    }
+
+    #[test]
+    fn transport_loss_is_distinguished_from_protocol_failures() {
+        for kind in [
+            std::io::ErrorKind::UnexpectedEof,
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::ConnectionAborted,
+        ] {
+            assert!(peer_disconnected(&std::io::Error::from(kind).into()));
+        }
+        assert!(!peer_disconnected(
+            &std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+        ));
+        assert!(!peer_disconnected(&anyhow::anyhow!(
+            "invalid BS operation sequence"
+        )));
     }
 
     #[test]

@@ -114,19 +114,20 @@ function RegionalProfiles(props: { gatewayId: string | undefined }) {
           },
           {
             key: "tx",
-            label: "Transmission",
-            children: resp.getTxSupported() ? (
-              <Tag color="green">Supported by server</Tag>
-            ) : (
-              <Tag color="red">Not supported (receive-only)</Tag>
-            ),
+            label: "Transmit-enabled policy",
+            children:
+              resp.getTxSupported() && resp.getTxBlockersList().length === 0 ? (
+                <Tag color="green">Available on server</Tag>
+              ) : (
+                <Tag color="red">Unavailable on server</Tag>
+              ),
           },
         ]}
       />
       <Typography.Text type="secondary">
         {TH_PROFILE_ID} is a custom, experimental profile of this ChirpStack fork. It is not an official mioty Alliance
-        regional profile and does not establish regulatory authorization. It is selected and configured per Base
-        Station under its RF policy tab. Base Stations without a selected policy keep their native behaviour.
+        regional profile and does not establish regulatory authorization. It is selected and configured per Base Station
+        under its RF policy tab. Base Stations without a selected policy keep their native behaviour.
       </Typography.Text>
     </Space>
   );
@@ -173,7 +174,13 @@ function MiotyNetwork(props: IProps) {
       width: 130,
       render: (_text, record) => {
         const bidi = baseStationInfo(record.propertiesMap).bidirectional;
-        return bidi === undefined ? <Typography.Text type="secondary">Not reported</Typography.Text> : bidi ? "Yes" : "No";
+        return bidi === undefined ? (
+          <Typography.Text type="secondary">Not reported</Typography.Text>
+        ) : bidi ? (
+          "Yes"
+        ) : (
+          "No"
+        );
       },
     },
     {
@@ -236,13 +243,18 @@ function MiotyNetwork(props: IProps) {
           />
         )}
         title="mioty Network"
-        extra={[
-          <Admin tenantId={tenantId} isGatewayAdmin key="add-base-station">
-            <Button type="primary">
-              <Link to={`/tenants/${tenantId}/gateways/create`}>Add Base Station</Link>
+        extra={
+          <Space>
+            <Button>
+              <Link to={`/tenants/${tenantId}/mioty/service-center`}>Service Center status</Link>
             </Button>
-          </Admin>,
-        ]}
+            <Admin tenantId={tenantId} isGatewayAdmin>
+              <Button type="primary">
+                <Link to={`/tenants/${tenantId}/gateways/create`}>Add Base Station</Link>
+              </Button>
+            </Admin>
+          </Space>
+        }
       />
       <Card title="Base Stations">
         <DataTable columns={columns} getPage={getPage} rowKey="gatewayId" />

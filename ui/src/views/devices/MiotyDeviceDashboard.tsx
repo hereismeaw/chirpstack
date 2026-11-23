@@ -77,7 +77,9 @@ function MiotyDeviceDashboard(props: IProps) {
         {
           key: "attach",
           label: "Attachment",
-          children: settings?.getPreAttach() ? "Pre-attached" : "Not pre-attached (over-the-air attachment is not supported)",
+          children: settings?.getPreAttach()
+            ? "Pre-attached"
+            : "Not pre-attached (over-the-air attachment is not supported)",
         },
         {
           key: "downlink",
@@ -135,8 +137,7 @@ function MiotyDeviceDashboard(props: IProps) {
           label: "Regional radio profile",
           children: (
             <Typography.Text type="secondary">
-              Selected per Base Station. The profile that applied to a reception is shown with each uplink under
-              Events.
+              Selected per Base Station. The profile that applied to a reception is shown with each uplink under Events.
             </Typography.Text>
           ),
         },

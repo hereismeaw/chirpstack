@@ -9,10 +9,7 @@ import type {
   GetGatewayMetricsResponse,
   GetMiotyRfConfigResponse,
 } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
-import {
-  GetGatewayMetricsRequest,
-  GetMiotyRfConfigRequest,
-} from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+import { GetGatewayMetricsRequest, GetMiotyRfConfigRequest } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 import { Aggregation } from "@chirpstack/chirpstack-api-grpc-web/common/common_pb";
 
 import GatewayStore from "../../stores/GatewayStore";
@@ -58,6 +55,13 @@ function MiotyGatewayDashboard(props: IProps) {
   const [metrics, setMetrics] = useState<GetGatewayMetricsResponse>();
   const [rf, setRf] = useState<GetMiotyRfConfigResponse>();
   const [rfFailed, setRfFailed] = useState<boolean>(false);
+  // Clock for the "seen recently" check, so the state also changes while no new data arrives.
+  const [now, setNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const req = new GetGatewayMetricsRequest();
@@ -79,9 +83,8 @@ function MiotyGatewayDashboard(props: IProps) {
     );
   }, [gatewayId]);
 
-  const info = baseStationInfo(props.gateway.getMetadataMap().toObject() as [string, string][]);
-  const seenRecently =
-    !!props.lastSeenAt && Date.now() - props.lastSeenAt.getTime() < props.gateway.getStatsInterval() * 2000;
+  const info = baseStationInfo(props.gateway.getMetadataMap().toObject());
+  const seenRecently = !!props.lastSeenAt && now - props.lastSeenAt.getTime() < props.gateway.getStatsInterval() * 2000;
   const location = props.gateway.getLocation();
   const position: [number, number] = [location?.getLatitude() || 0, location?.getLongitude() || 0];
   const rfLink = `/tenants/${props.gateway.getTenantId()}/gateways/${gatewayId}/rf`;

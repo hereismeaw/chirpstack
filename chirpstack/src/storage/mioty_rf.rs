@@ -1,7 +1,7 @@
 //! Optional, additive RF policy. Missing rows preserve existing installations.
 use chirpstack_api::api;
 use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::RunQueryDsl;
 use lrwn::EUI64;
 
 use super::{
@@ -26,7 +26,7 @@ pub async fn set(eui: EUI64, config: &api::MiotyRfConfig) -> Result<(), Error> {
     crate::mioty::rf::validate(config).map_err(|e| Error::Validation(e.to_string()))?;
     let json = serde_json::to_string(config).map_err(|e| Error::Anyhow(e.into()))?;
     let mut conn = get_async_db_conn().await?;
-    conn.transaction::<(), Error, _>(async |conn| {
+    write_transaction!(conn, (), async |conn| {
         // Serialize policy replacement with the gateway row. Refuse changes while
         // a radio operation is outstanding; local policy cannot recall a send.
         lock_gateway(conn, eui).await?;

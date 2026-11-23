@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import { Link } from "react-router";
 
 import { format } from "date-fns";
-import { Space, Breadcrumb, Button, Badge, MenuProps, Modal, TreeSelect, TreeSelectProps, Dropdown } from "antd";
+import type { MenuProps, TreeSelectProps } from "antd";
+import { Space, Breadcrumb, Button, Badge, Modal, TreeSelect, Dropdown } from "antd";
 import type { ColumnsType } from "antd/es/table";
 
 import type { ListGatewaysResponse, GatewayListItem } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
@@ -152,7 +153,7 @@ function ListGateways(props: IProps) {
       interface McGrouped {
         [key: string]: MulticastGroupListItem[];
       }
-      let mgGrouped: McGrouped = {};
+      const mgGrouped: McGrouped = {};
 
       for (const mg of resp.getResultList()) {
         if (mgGrouped[mg.getApplicationName()]) {
@@ -162,7 +163,7 @@ function ListGateways(props: IProps) {
         }
       }
 
-      let mgGroups: TreeSelectProps["treeData"] = [];
+      const mgGroups: TreeSelectProps["treeData"] = [];
       const sortedKeys = Object.keys(mgGrouped).sort();
       sortedKeys.forEach(key => {
         mgGroups.push({
@@ -188,7 +189,7 @@ function ListGateways(props: IProps) {
       interface FuotaGrouped {
         [key: string]: FuotaDeploymentListItem[];
       }
-      let fuotaGrouped: FuotaGrouped = {};
+      const fuotaGrouped: FuotaGrouped = {};
 
       for (const fd of resp.getResultList()) {
         if (fuotaGrouped[fd.getApplicationName()]) {
@@ -198,7 +199,7 @@ function ListGateways(props: IProps) {
         }
       }
 
-      let fuotaDeployments: TreeSelectProps["treeData"] = [];
+      const fuotaDeployments: TreeSelectProps["treeData"] = [];
       const sortedKeys = Object.keys(fuotaGrouped).sort();
       sortedKeys.forEach(key => {
         fuotaDeployments.push({
@@ -303,7 +304,7 @@ function ListGateways(props: IProps) {
             style={{ width: "100%" }}
             placeholder="Select multicast-group"
             treeData={multicastGroups}
-            onChange={v => setMgSelected(v)}
+            onChange={(v: string) => setMgSelected(v)}
             treeDefaultExpandAll
           />
         </Space>
@@ -320,7 +321,7 @@ function ListGateways(props: IProps) {
             style={{ width: "100%" }}
             placeholder="Select FUOTA deployment"
             treeData={fuotaDeployments}
-            onChange={v => setFuotaDeploymentSelected(v)}
+            onChange={(v: string) => setFuotaDeploymentSelected(v)}
             treeDefaultExpandAll
           />
         </Space>

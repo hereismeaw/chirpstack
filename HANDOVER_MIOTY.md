@@ -1,6 +1,65 @@
 # Handover: Native Mioty support in ChirpStack
 
-## สถานะล่าสุด — 12 พฤศจิกายน 2026 (Asia/Bangkok), หลังตรวจบน UI
+## เตรียม upstream PR ข้อ 4/5/6 — 12 พฤศจิกายน 2026
+
+- จัดเอกสารหลักใหม่เป็นภาษาอังกฤษสำหรับผู้ใช้/reviewer; handover, session history, JSON reports เก่า และภาพเดโม 14 ไฟล์ยังเก็บไว้ใน workspace แต่ถูกแยกออกจาก export
+- `tools/mioty/prepare_pr.py` export 5 review patches ไป `.mioty-pr/review` พร้อม manifest, ตรวจ apply ตามลำดับกับ merge-base และตรวจว่า index จริงไม่เปลี่ยน ไม่มี commit/push
+- เพิ่ม `check_api_compat.py`: ตรวจ descriptors เดิม 448 messages / 1536 fields / 43 enums / 157 RPCs, 6 wire cases, 18 Rust copies ผ่าน; negative controls 6 แบบถูกปฏิเสธ
+- เพิ่ม `check_migrations.py`: populated upstream SQLite (14 migrations) / PostgreSQL (31 migrations) + 5 migrations ใหม่ ผ่าน upgrade/defaults/constraints/outbox/rollback/reapply โดยรักษา LoRaWAN เดิมทั้ง 7 ตาราง
+- Go/grpc-web regenerate เฉพาะ 5 protos ที่เปลี่ยน; ลบ noise ของ generated Go ที่ไม่เกี่ยวข้องหลังเก็บสำเนาไว้ `.mioty-pr/original-go`; Go packages compile ผ่าน
+- mioty tests 44 + profile protocol 1 ผ่านต่อ backend; UI 110 tests, type-check/build ผ่าน มี bundle warning เดิม
+- คง RF behavior ล่าสุด: tx_enabled=false บล็อก downlink; true ยอมให้ schedule แม้ channels/power ว่าง โดยไม่ configure/verify hardware หรือรับรอง NBTC แก้ proto comments, API contract, docs, RF editor confirmation, Queue และ Network UI ให้ตรงกัน
+- ข้อ 2 (integrate upstream SQLite commit), ข้อ 3 (pinned Rust/Nix CI) และ hardware verification ยังไม่อยู่ในงานรอบนี้ ดู `docs/mioty/PR_REVIEW.md`
+
+## ปรับเดโมตามผู้ใช้ — รวม tenant เดียว
+
+ผู้ใช้ยืนยันให้รวมเดโมเป็น tenant เดียวสำหรับ LoRaWAN และ mioty:
+`ChirpStack Demo` / `Demo Application` ใช้ร่วมกันทั้งสองโปรโตคอล
+เพิ่มรายการ LoRaWAN ตัวอย่าง (ไม่มีวิทยุเชื่อมต่อ) คู่กับ mioty simulator ที่ส่ง uplink จริงผ่าน TLS
+ชุดทดสอบยังตรวจ isolation ก่อน แล้วลบ tenant ทดสอบและ tenant ว่างเริ่มต้นก่อนเปิด UI
+เดโมถูก recreate ดังนั้น ID ในบันทึกรอบก่อนด้านล่างไม่ใช่ ID ปัจจุบัน ให้ดู `/data/current.json`
+ผลตรวจหลัง rebuild: smoke ผ่าน 8/8 รวมยืนยัน tenant เดียวและรายการทั้งสองโปรโตคอลใน tenant/application เดียวกัน พร้อม MQTT counters 7 → 8
+
+## ทำต่อโดย Codex — 12 พฤศจิกายน 2026 ช่วงบ่าย
+
+- เปิด Docker Desktop และ rebuild UI + SQLite binary แบบ embedded assets จาก working tree ปัจจุบัน แล้ว rebuild image / recreate เดโมแล้ว สถานะ healthy, Windows HTTP 200
+- หน้า Service Center ใช้ได้ผ่าน API ใน image ใหม่แล้ว; Docker smoke ผ่าน 7/7 รวม Live Events และ decoded MQTT counters 13 → 14 รายงานอยู่ที่ `docs/mioty/DOCKER_DEMO_SMOKE_REPORT.json`
+- เปิดเดโมที่ http://127.0.0.1:8080/ ด้วย `admin` / `admin`; tenant รอบนี้ `cdf90fd4-455c-4069-9c91-b0b38b59fe72` (เปลี่ยนเมื่อเริ่มใหม่)
+- ตรวจซอร์สปัจจุบัน: SQLite 270/270, PostgreSQL 270/270; UI tests 109/109, type-check และ production build ผ่าน ตัวเลขเดิมด้านล่างเป็นผลก่อนหน้า
+- แก้ Rust formatting ที่ค้างใน working tree แล้ว; ไม่มี browser surface ให้ computer-use เชื่อมต่อในรอบนี้ จึงยังไม่ได้ตรวจภาพหน้าเว็บซ้ำ
+- `cargo fmt --check`, `git diff --check` และ clippy ทั้ง SQLite/PostgreSQL ผ่าน; clippy ยังมี 32 warnings ของโปรเจกต์ต่อ backend ไม่ได้ใช้ `-D warnings`
+- ตรวจ diff ของ generated Go แล้ว: หลายไฟล์เป็นความต่าง line ending, แต่ device/profile/gateway/internal/integration มีการเปลี่ยน API จริง จึงเก็บงานเดิมทั้งหมดไว้ ไม่มี commit/push
+- Backlog เรื่อง transaction device + mioty_device และ guard multicast/FUOTA ในคำแนะนำเดิมด้านล่างเป็นข้อมูลเก่า: มี implementation แล้ว ให้ยึดซอร์สและการทดสอบปัจจุบัน ส่วน OTA/PFS/การทดสอบ hardware จริงยังค้าง
+
+## 👉 Codex: เริ่มตรงนี้ (เขียนโดย Claude, 12 พ.ย. 2026 ก่อน session limit หมด)
+
+**สถานะ:** งาน Service Center (API `GetMiotyServiceCenter` + หน้า `/tenants/:id/mioty/service-center` + log สาเหตุ session จบ + เดโม reconnect) **เสร็จและผ่านการตรวจแล้ว** (ผลตรวจอยู่ในหัวข้อถัดไป) แต่ **ยังไม่ได้ commit** อยู่บน branch `master` (main branch คือ `cnis`) ไฟล์ใหม่ที่ยังไม่ track: `ui/src/views/mioty/MiotyServiceCenter.tsx`, `MiotyServiceCenter.test.tsx`, `ui/src/views/tenants/NetworkHealth.test.tsx`, `docs/mioty/SERVICE_CENTER_E2E_REPORT.json`, `docs/mioty/images/service-center.png`
+
+**ลำดับงานถัดไป (แนะนำ):**
+1. ถามผู้ใช้ก่อน commit/สร้าง branch — ห้าม commit/push เองโดยไม่ได้รับอนุญาต ไฟล์ `api/go/**/*.pb.go` ถูก regenerate ทั้งชุด (diff ใหญ่ ส่วนมากเป็น header/CRLF) ตรวจว่าตั้งใจก่อนรวมเข้า commit
+2. ตรวจซ้ำแบบเร็วก่อนทำต่อ: `cargo test` (SQLite + PostgreSQL), `cargo clippy`, `cargo fmt --check`, ใน `ui/`: type-check, build, tests (คาดว่า Rust 258, UI 108)
+3. Rebuild image เดโม (`compose.mioty-demo.yml`) เพราะ container ที่รันอยู่ยังเป็น image เก่า ไม่มีหน้า Service Center จากนั้นรัน `tools/mioty/docker_smoke.py` และเปิด UI ที่ `http://127.0.0.1:8080/` (admin/admin) ดูว่าหน้าใหม่ทำงาน
+4. ถ้าเดโมกลับไป unhealthy (`FlushQueue … 0 bytes read`) ให้ดู log INFO/WARN ใหม่ของ session ที่จบเพื่อหาสาเหตุ — สาเหตุจริงยังหาไม่เจอ
+5. งานค้างระยะยาว (ดูรายละเอียดในส่วนประวัติด้านล่าง และใน `docs/mioty/AI_HANDOFF.md`): OTA attach/detach, PFS/agnosticity, ยังไม่ได้ทำ transaction รวม device + mioty_device ตอน update, ยังไม่ได้ guard ไม่ให้ Mioty เข้า multicast/FUOTA ของ LoRaWAN, และยังไม่เคยทดสอบกับ Gateway/Device จริง
+
+**ข้อห้าม:** อย่าอ้างว่า production-ready หรือว่าผ่าน NBTC ส่วนประวัติที่บอกว่า "ยังไม่มี server.rs" / "build ไม่ผ่าน" เป็นข้อมูลเก่า ไม่ใช่สถานะปัจจุบัน
+
+## สถานะล่าสุด — 12 พฤศจิกายน 2026 ช่วงสาย: หน้า mioty Service Center
+
+**ยังเป็นงานพัฒนา ห้ามใช้ใน production.** ยังไม่ได้ commit งานรอบนี้
+
+เพิ่มแล้ว:
+
+- API อ่านอย่างเดียว `GatewayService.GetMiotyServiceCenter(tenant_id)` (ทั้งสอง proto และ grpc-web): สถานะ listener ของ instance ที่ตอบ, Service Center EUI, port, ค่า config, จำนวน Base Station / End Point / downlink ค้าง และ session ownership ของ tenant จากฐานข้อมูล (สูงสุด 200 แถว) ใช้สิทธิ์ gateway List เดิม รายละเอียดอยู่ที่ `docs/mioty/API_CONTRACT.md`
+- หน้า UI `/tenants/:id/mioty/service-center` (`ui/src/views/mioty/MiotyServiceCenter.tsx`) มีในเมนูและปุ่มจากหน้า mioty Network รีเฟรชทุก 10 วินาที และหยุดรีเฟรชเมื่อเรียก API ไม่สำเร็จ ภาพอยู่ที่ `docs/mioty/images/service-center.png`
+- Log: เมื่อ session ของ Base Station ที่ยืนยันตัวตนแล้วจบลง จะบันทึกเป็น INFO หรือ WARN พร้อมสาเหตุ (เดิมเป็น debug ทำให้ไม่เห็นสาเหตุ)
+- เดโม: ลูปส่ง uplink ต่อสายใหม่เองเมื่อ session หลุด (บันทึก `ui_session_error`) แทนการปิดทั้ง fixture และ `docker_demo.py` ปิด relay ได้แม้ยังมีเบราว์เซอร์เปิดค้าง
+
+ผลตรวจรอบนี้: Rust 258/258 ผ่านทั้ง SQLite และ PostgreSQL, clippy ผ่าน (ไม่มี warning ใหม่ในบรรทัดที่แก้), fmt ผ่าน, UI type-check/build ผ่าน, UI tests 108/108, real-process E2E 14/14 (`docs/mioty/SERVICE_CENTER_E2E_REPORT.json`), Docker smoke 7/7 และตรวจหน้าจริงใน headless Edge ไม่พบ error
+
+สาเหตุที่เดโมเคย unhealthy (`FlushQueue … 0 bytes read`): ตรวจจากข้อมูลที่เหลือในวอลุ่มแล้ว **ยังหาสาเหตุไม่ได้แน่ชัด** หลักฐานบ่งว่า simulator หลุดจาก session (ไม่มีแถว session ใน DB) และ gRPC ล้มพร้อมกันตอนเครื่อง host หยุดทำงาน (sleep) ระหว่างรอ เดิมมองไม่เห็นเพราะ log ระดับ WARN ไม่บันทึกสาเหตุ ตอนนี้ log ใหม่จะบันทึกสาเหตุไว้ และเดโมต่อสายใหม่ได้เอง
+
+## สถานะก่อนหน้า — 12 พฤศจิกายน 2026 (Asia/Bangkok), หลังตรวจบน UI
 
 **ยังเป็นงานพัฒนา ห้ามใช้ใน production.** ไม่มีการรับรอง NBTC, ไม่มีเฟิร์มแวร์วิทยุที่ตรวจแล้ว และเดโมเป็นตัวจำลองใน Docker เท่านั้น
 
