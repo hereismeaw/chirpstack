@@ -121,7 +121,8 @@ async fn test_fns_uplink() {
                     recv_time,
                     rf_region: "EU868".to_string(),
                     gw_cnt: Some(1),
-                    gw_info: roaming::rx_info_to_gw_info("EU868", &[rx_info.clone()]).unwrap(),
+                    gw_info: roaming::rx_info_to_gw_info("EU868", std::slice::from_ref(&rx_info))
+                        .unwrap(),
                     ..Default::default()
                 },
             });
@@ -400,7 +401,6 @@ async fn test_sns_uplink() {
                     result_code: backend::ResultCode::Success,
                     ..Default::default()
                 },
-                ..Default::default()
             },
             dev_eui: dev.dev_eui.to_vec(),
             nwk_s_key: Some(backend::KeyEnvelope {
@@ -592,9 +592,7 @@ async fn test_sns_roaming_not_allowed() {
                 result: backend::ResultPayload {
                     result_code: backend::ResultCode::DevRoamingDisallowed,
                     description: "Roaming is not allowed for the device".into(),
-                    ..Default::default()
                 },
-                ..Default::default()
             },
             ..Default::default()
         },
@@ -706,9 +704,7 @@ async fn test_sns_dev_not_found() {
                 result: backend::ResultPayload {
                     result_code: backend::ResultCode::UnknownDevAddr,
                     description: format!("Object does not exist (id: {})", dev_addr),
-                    ..Default::default()
                 },
-                ..Default::default()
             },
             ..Default::default()
         },

@@ -269,20 +269,20 @@ pub fn ul_meta_data_to_rx_info(ul_meta_data: &ULMetaData) -> Result<Vec<gw::Upli
             context: gw_info.ul_token.clone(),
             rssi: gw_info.rssi.unwrap_or_default() as i32,
             snr: gw_info.snr.unwrap_or_default(),
-            location: if gw_info.lat.is_some() && gw_info.lon.is_some() {
+            location: if let (Some(latitude), Some(longitude)) = (gw_info.lat, gw_info.lon) {
                 Some(common::Location {
-                    latitude: gw_info.lat.unwrap(),
-                    longitude: gw_info.lon.unwrap(),
+                    latitude,
+                    longitude,
                     ..Default::default()
                 })
             } else {
                 None
             },
-            fine_time_since_gps_epoch: if gw_info.fine_recv_time.is_some() {
+            fine_time_since_gps_epoch: if let Some(fine_recv_time) = gw_info.fine_recv_time {
                 let ts = ul_meta_data
                     .recv_time
                     .duration_round(Duration::try_seconds(1).unwrap())?;
-                let ts = ts + Duration::nanoseconds(gw_info.fine_recv_time.unwrap() as i64);
+                let ts = ts + Duration::nanoseconds(fine_recv_time as i64);
 
                 Some(ts.to_gps_time().to_std()?.into())
             } else {

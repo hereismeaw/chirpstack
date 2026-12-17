@@ -276,7 +276,6 @@ mod tests {
                             ..Default::default()
                         },
                     ],
-                    ..Default::default()
                 }],
                 expected_gws: vec![vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]],
             },
@@ -309,7 +308,6 @@ mod tests {
                             ..Default::default()
                         },
                     ],
-                    ..Default::default()
                 }],
                 expected_gws: vec![
                     vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03],

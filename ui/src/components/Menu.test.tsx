@@ -28,6 +28,17 @@ describe("multi-protocol navigation", () => {
     );
     expect(screen.queryByRole("link", { name: "Server API Keys" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Users" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "mioty Key Management" })).not.toBeInTheDocument();
+  });
+
+  it("offers mioty key management to global administrators", () => {
+    render(
+      <MemoryRouter>
+        <Menu items={buildMenuItems(true, "")} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: "mioty Key Management" })).toHaveAttribute("href", "/mioty/keys");
+    expect(selectedKeyForPath("/mioty/keys")).toBe("ns-mioty-keys");
   });
 
   it("preserves existing deep-link selection for both technologies", () => {

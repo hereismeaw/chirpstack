@@ -145,6 +145,11 @@ pub async fn receive(
         "mioty:rx:{}:{}:{}",
         eui, ep.attach_counter, counter
     ));
+    let delay = config::get().network.deduplication_delay;
+    // Still present for the outbox read after deduplication_delay and for one
+    // 60s lease if the process dies between claim and delivery.
+    let rx_ttl = i64::try_from(delay.as_secs().saturating_add(90)).unwrap_or(86_400);
+    let rx_ttl = rx_ttl.clamp(90, 86_400);
     let mut redis = storage::get_async_redis_conn().await?;
     let _: () = redis::pipe()
         .hset(
@@ -153,7 +158,7 @@ pub async fn receive(
             serde_json::to_string(&rx)?,
         )
         .ignore()
-        .expire(&redis_key, 60)
+        .expire(&redis_key, rx_ttl)
         .ignore()
         .query_async(&mut redis)
         .await?;
@@ -176,7 +181,6 @@ pub async fn receive(
         }
     };
     let id = Uuid::new_v4();
-    let delay = config::get().network.deduplication_delay;
     let event = events::UplinkEvent {
         deduplication_id: id.to_string(),
         time: Some(time.into()),
@@ -205,6 +209,7 @@ pub async fn receive(
             lease_until: ready_at,
             kind: "uplink".into(),
             rx_key: Some(redis_key),
+            attempts: 0,
         },
         time,
         lease,

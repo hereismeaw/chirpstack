@@ -126,7 +126,10 @@ impl Data {
         ctx.handle_retransmission_reset().await?;
         ctx.decrypt_f_opts_mac_commands()?;
         ctx.decrypt_frm_payload()?;
-        ctx.log_uplink_frame_set().await?;
+        // A failed frame log must not drop the uplink.
+        if let Err(e) = ctx.log_uplink_frame_set().await {
+            tracing::warn!(error = %format!("{:#}", e), "Log uplink frame-set failed, uplink handled anyway");
+        }
         ctx.set_adr()?;
         ctx.set_uplink_data_rate().await?;
         ctx.handle_class_b_beacon_locked().await?;
@@ -1123,9 +1126,6 @@ impl Data {
         } else {
             return Err(anyhow!("Expected MacPayload"));
         };
-        if !mac.fhdr.f_ctrl.ack {
-            return Ok(());
-        }
 
         info!("Handling uplink ack");
 
@@ -1136,6 +1136,10 @@ impl Data {
         let ts: DateTime<Utc> =
             helpers::get_rx_timestamp(&self.uplink_frame_set.rx_info_set).into();
 
+        // A frame is ACKed or NACKed when the device sends a frame after a pending TX to device
+        // in order to quickly notify the application and avoid blocking the queue.
+        // This is because a device that didn't receive a downlink will always send uplinks with
+        // ACK=false until a new DL is received.
         let qi = match device_queue::get_pending_for_dev_eui(&dev.dev_eui).await {
             Ok(v) => v,
             Err(e) => {
@@ -1169,7 +1173,7 @@ impl Data {
                     tags,
                 }),
                 queue_item_id: qi.id.to_string(),
-                acknowledged: true,
+                acknowledged: mac.fhdr.f_ctrl.ack,
                 f_cnt_down: qi.f_cnt_down.unwrap_or(0) as u32,
             },
         )
@@ -1278,7 +1282,7 @@ impl Data {
             let dev_rx1_delay = ds.rx1_delay as u8;
             let sys_rx1_delay = network_conf.rx1_delay;
 
-            let rx1_delay_increase = dev_rx1_delay.checked_sub(sys_rx1_delay).unwrap_or_default();
+            let rx1_delay_increase = dev_rx1_delay.saturating_sub(sys_rx1_delay);
             let rx1_delay_increase = std::time::Duration::from_secs(rx1_delay_increase.into());
 
             tokio::time::sleep(conf.network.get_downlink_data_delay + rx1_delay_increase).await;
@@ -1319,7 +1323,7 @@ impl Data {
             let dev_rx1_delay = ds.rx1_delay as u8;
             let sys_rx1_delay = network_conf.rx1_delay;
 
-            let rx1_delay_increase = dev_rx1_delay.checked_sub(sys_rx1_delay).unwrap_or_default();
+            let rx1_delay_increase = dev_rx1_delay.saturating_sub(sys_rx1_delay);
             let rx1_delay_increase = std::time::Duration::from_secs(rx1_delay_increase.into());
 
             tokio::time::sleep(conf.network.get_downlink_data_delay + rx1_delay_increase).await;

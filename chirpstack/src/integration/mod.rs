@@ -548,7 +548,7 @@ async fn handle_down_command(application_id: String, pl: integration::DownlinkCo
     .await
     .err();
 
-    if err.is_some() {
-        warn!(dev_eui = %pl.dev_eui, error = %err.as_ref().unwrap().full(), "Handling downlink command error");
+    if let Some(err) = &err {
+        warn!(dev_eui = %pl.dev_eui, error = %err.full(), "Handling downlink command error");
     }
 }

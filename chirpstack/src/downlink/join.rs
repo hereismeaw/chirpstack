@@ -623,11 +623,7 @@ impl JoinAccept<'_> {
             .region_conf
             .get_rx1_data_rate_index(self.uplink_frame_set.dr, ds.rx1_dr_offset as usize)?;
 
-        if dr_rx1 < self.network_conf.rx2_prefer_on_rx1_dr_lt {
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(dr_rx1 < self.network_conf.rx2_prefer_on_rx1_dr_lt)
     }
 
     fn _prefer_rx2_link_budget(&self) -> Result<bool> {

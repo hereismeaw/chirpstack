@@ -1,5 +1,96 @@
 # Handover: Native Mioty support in ChirpStack
 
+## เข้ารหัส key ของ mioty ใน DB — 9 ธันวาคม 2026 (ตรวจแล้ว)
+
+สถานะ: เขียนครบทั้ง backend, API และ UI แล้ว และตรวจบน Rust 1.100.1 แล้ว
+- รอบ clippy ก่อนหน้าคอมไพล์ไม่ผ่าน (E0373: closure alias `dyn Fn + Sync` ถูกตีความเป็น `'static`) แก้แล้วโดยเพิ่ม lifetime `RewriteFn<'a>`/`ResealFn<'a>`/`RewrapFn<'a>` และ build ซ้ำผ่าน
+- เทส Postgres พัง 3 ตัวตอน `reset_db` ย้อน migration: เทสใช้ฐานเดียวกัน และ down migration คืน check 16 ไบต์ไม่ได้ถ้ายังมี key ที่ปิดผนึก (49 ไบต์) แก้โดยให้ `reset_db` ลบแถวที่ปิดผนึกก่อนย้อน สคีมาจริงยังปฏิเสธการย้อนถ้า ciphertext ค้างอยู่
+- UI: test ใหม่ + Menu test ผ่าน (12/12), `tsc` ผ่าน, eslint ของไฟล์ที่แก้ผ่าน (eslint บน Windows ฟ้อง `set-state-in-effect` ใน `Menu.tsx` บรรทัด ~290 ซึ่งมีอยู่แล้วใน HEAD ไม่ได้มาจากงานนี้)
+- ผลตรวจรอบนี้ (WSL, Rust 1.100.1): fmt ผ่าน, clippy sqlite/postgres 0 error (warning 14 = dead code ของ upstream), SQLite 298/298, PostgreSQL 297/297, lrwn 174, lrwn-filters 3, backend 6 ยังไม่ได้ commit
+- ข้อความ `hstore.so: undefined symbol` ตอน `create extension` ใน PG test DB เคยเกิดตอนรอบที่ผ่าน 293/293 เหมือนกัน (ไม่ได้ทำให้ test fail)
+
+การออกแบบ (envelope encryption):
+- **master key** = ไฟล์บน server ตาม `mioty.master_key_file` (hex 32 bytes, mode 0600)
+  - ถ้าไฟล์ไม่มีและ DB ยังไม่มี key ที่เข้ารหัส → สร้างให้ใหม่ พร้อม log เตือนให้ backup
+  - ถ้า DB มี key เข้ารหัสอยู่แล้วแต่ไม่มีไฟล์ หรือ key ไม่ตรง → ไม่ยอม start
+  - ถ้าตั้งค่าเป็นค่าว่าง → เก็บแบบ plaintext (พฤติกรรมเดิม) และ log เตือน; แต่ถ้า DB มี key เข้ารหัสอยู่แล้ว → error
+- **data key** = ตาราง `mioty_data_key` (wrap ด้วย master key โดยใช้ AES-256-GCM, AAD = id) มี active ได้ทีละตัว (unique index)
+- **ค่าที่เก็บใน column** `mioty_device.{network,application,session}_key`: `0x01 | data key id (u32 BE) | nonce 12 | ct 16 | tag 16` = 49 bytes, AES-256-GCM, AAD = `"mioty" | dev_eui | column` (สลับค่าข้ามอุปกรณ์หรือข้าม column ไม่ได้)
+  - ค่าแบบเดิม 16 bytes ยังอ่านได้ และตอน startup จะเข้ารหัสให้อัตโนมัติ (`seal_plaintext_keys`)
+  - `session_context` ไม่ได้เข้ารหัส (เป็น nonce/signature ไม่ใช่ความลับ)
+- migration `2026-12-09-000000_mioty_key_encryption`:
+  - PostgreSQL: เปลี่ยน CHECK ให้ยอมรับความยาว 16/49 (application 0/16/49) และสร้าง `mioty_data_key`
+  - SQLite: rebuild `mioty_device` (migration รันโดยปิด FK อยู่แล้ว จึงไม่ cascade ลบ `mioty_downlink`)
+  - down migration จะ fail ถ้ายังมี key ที่เข้ารหัสอยู่ (ตั้งใจ) เทสลบแถวที่ปิดผนึกก่อนย้อนใน `storage::reset_db`
+- ฝั่ง storage:
+  - `storage/mioty.rs` แยก `EndpointRow` (ข้อมูลดิบใน DB) ออกจาก `Endpoint` (key แบบ plain)
+  - guard เดิมที่ filter ด้วย `session_key`/`application_key` ใน SQL ของ `accept_event_with_lease`/`reserve_downlink_with_lease` เปลี่ยนเป็น `keys_unchanged()`: lock แถว (FOR UPDATE บน PG) → decrypt → เทียบ plain key ใน transaction
+    - เหตุผล: หลัง rotate data key ค่า ciphertext จะเปลี่ยนแต่ key จริงเท่าเดิม
+    - ใน transaction ใช้ `open_cached` เท่านั้น (SQLite test ใช้ pool เดียว ถ้าดึง connection ใหม่จะ deadlock)
+- `mioty/keyring.rs`:
+  - `seal`, `open` (ถ้าเจอ data key id ที่ไม่รู้จัก → reload จาก DB), `open_cached`
+  - `setup` ถูกเรียกใน `mioty::setup` ก่อน `server::start`
+  - refresh ทุก 60 วินาที
+  - `rotate_master`: เขียน `<file>.new` → rewrap ใน transaction → copy ไฟล์เก่าเป็น `<file>.<time>.bak` → rename ทับ; ถ้า crash กลางทาง startup/refresh จะ promote `.new` ให้
+  - `rotate_data_key`: re-encrypt ทุกแถวใน transaction เดียว เก็บ data key ตัวก่อนหน้าไว้ให้ instance อื่นที่ยังไม่ reload อ่านได้ และลบตัวที่เก่ากว่านั้น
+  - `export_master`
+- API (GatewayService, global admin เท่านั้น):
+  - `GetMiotyKeyStatus` (`GET /api/mioty/keys`)
+  - `RotateMiotyMasterKey`
+  - `ExportMiotyMasterKey` (log warn พร้อม subject)
+  - `RotateMiotyDataKey`
+  - proto ทั้งสองชุด (`api/proto` และ `api/rust/proto`) เหมือนกัน; regenerate Go และ grpc-web แล้ว
+- UI: หน้า `/mioty/keys` "mioty Key Management" (เมนู System, admin เท่านั้น)
+  - แสดง fingerprint, จำนวน End Point ที่ยังไม่เข้ารหัส / ยังอยู่บน data key ตัวเก่า
+  - ปุ่ม Back up (แสดงหลังกด confirm, copy ได้, ดาวน์โหลดเป็นไฟล์ได้), Rotate master, Rotate data key
+- test ที่เพิ่ม:
+  - `keyring::test::*`: round-trip, ผูกกับ column/EUI, ตรวจจับการแก้ไขข้อมูล, wrap, ไฟล์ 0600
+  - `storage::mioty::tests::keys_are_encrypted_at_rest_and_rotated`: เปิดใช้บน DB เดิม, uplink ที่โหลดไว้ก่อนเข้ารหัส, rotate ทั้งสองแบบ, update, restart, ใช้ไฟล์ผิด/ไม่มีไฟล์/ไม่ตั้งค่า แล้ว restore จาก export
+  - `MiotyKeyManagement.test.tsx` (4 test) และ Menu test
+- ข้อจำกัดที่ควรรู้:
+  - กรณีมีหลาย instance: หลัง rotate master ต้อง copy ไฟล์ key ใหม่ไปทุกเครื่องเอง ระหว่างนั้น instance อื่นยังใช้ data key ที่โหลดไว้ได้ แต่จะ restart ไม่ได้จนกว่าจะได้ไฟล์ใหม่
+  - ค่าในฐานข้อมูลที่ backup ไว้ก่อน rotate ยังเปิดได้ด้วย master key เก่า (ไฟล์ `.bak`)
+  - key ของ LoRaWAN (`device_keys`) ยังเป็น plaintext เหมือนเดิม (อยู่นอกขอบเขตงานนี้)
+
+ไฟล์หลัก: `chirpstack/src/mioty/keyring.rs`, `chirpstack/src/storage/mioty_key.rs`, `chirpstack/src/storage/mioty.rs`, `migrations_*/2026-12-09-000000_mioty_key_encryption`, `api/proto/api/gateway.proto`, `ui/src/views/mioty/MiotyKeyManagement.tsx`
+
+หาบั๊ก (แก้แล้ว 9 ธันวาคม 2026):
+- outbox เก็บจำนวนครั้งที่ส่งไม่สำเร็จใน `mioty_event.attempts` และทิ้ง event หลังครบ 8 ครั้ง (metric `result="dead"`) event ที่แก้ payload ได้ยังส่งได้ในครั้งถัดไป
+- ตอนส่ง uplink อ่าน Redis แล้วเขียน `rx_info` ที่รวมทุก gateway กลับลงแถว event ก่อนเรียก integration คีย์ Redis อยู่อย่างน้อย 90 วินาที และยาวขึ้นตาม `deduplication_delay` ถ้าคีย์หมดอายุก่อนอ่านครั้งแรก ยังใช้ `rx_info` ที่อยู่ใน payload
+- mesh `handle_events` log error ของ event ที่พัง แล้วทำ event ที่เหลือใน batch ต่อ
+
+## เก็บงาน + dist opt-level 3 + fuzz — 8–9 ธันวาคม 2026 (ทำระหว่างผู้ใช้นอน)
+
+- ลบ dependency ที่ไม่ได้ใช้: `async-recursion`, `serde_yaml`, `tokio-executor-trait`, `tokio-reactor-trait`
+- test mutex (`test::prepare`) เปลี่ยนเป็น `tokio::sync::Mutex`: แก้ `await_holding_lock` ~160 จุด และ test ที่ fail ตัวเดียวไม่ทำให้ ~116 ตัวอื่น fail ตาม (PoisonError) อีก
+- clippy: `cargo clippy --fix` + แก้มือ (`if let` แทน unwrap หลัง is_some ใน downlink/roaming, backend/roaming, mqtt, integration, internal; ลบ needless `..Default::default()` 23 จุด); เหลือ 14 warnings = dead code ของ upstream (จงใจไม่ลบเพื่อไม่ให้ merge upstream ชน)
+- ระวัง: ระหว่างแก้ `api/internal.rs` (GetDevicesSummary/GetGatewaysSummary) เคยตัด branch `ValidateIsAdmin` หลุด — แก้คืนแล้ว และเพิ่ม test `test_summaries_require_admin_without_tenant` กันไว้
+- mioty: เพิ่ม `fuzz_frames_never_panic` (seeded, 20,000 เคส: random/bit-flip/truncate/splice ทั้ง JSON และ MessagePack) — ไม่พบ panic; metrics TLS/session/delivery มีอยู่แล้ว (`mioty_bssci_connections`, `mioty_bssci_sessions_ended`, `mioty_event_delivery`)
+- ขนาด binary (x86_64, sqlite, stripped): z 48.2 MB, opt-level 3 59.4 MB (+23%), gzip 15.1→19.4 MB
+- `make dist`/`release-amd64`: amd64 + arm64 ใช้ `--config profile.release.opt-level=3` (binary ยังอยู่ `target/<triple>/release` → deb/rpm/Dockerfile/CI ไม่ต้องแก้); armv7 ยังเป็น z; targets CPU-specific ใช้ `--config target.<triple>.rustflags` แทน env (ตรวจแล้วว่ามีผลจริงกับ cargo 1.100; ยังไม่ได้รัน `cross` เพราะ Docker ไม่ได้เปิด)
+- ผลตรวจ: SQLite 294/294, PostgreSQL 293/293, lrwn 174, lrwn-filters/backend ผ่าน, fmt ผ่าน, clippy 0 error
+- ไม่ได้ทำ (ต้องการการตัดสินใจ/งานจริง): simd-json, PGO, load test, เข้ารหัส key ของ mioty ใน DB, ตั้งเวลาเช็ก PR upstream; ยังไม่ได้ commit
+
+## Gateway Mesh (relay gateway) — 8 ธันวาคม 2026
+
+- เดิม server ใช้ heartbeat แค่อัปเดต `last_seen_at`; relay path/RSSI/SNR และ proprietary events ถูกทิ้ง และไม่มีทางส่ง mesh command
+- ตรวจกับซอร์สจริงของ chirpstack-gateway-mesh v4.1.4 และ chirpstack-mqtt-forwarder: command ไปที่ topic `gateway/<border>/command/mesh` (`gw::MeshCommand`), proprietary type 128–255, payload ≤ 255 bytes; uplink ที่ผ่าน mesh มี metadata `relay_id`/`hop_count`
+- เพิ่ม: `storage/relay_mesh.rs` (Redis: heartbeat ล่าสุด + event stream ~100 รายการ, TTL 7 วัน, ลบเมื่อลบ relay); `uplink/mesh.rs` เก็บ path/proprietary events, สร้าง relay พร้อม region (bug เดิมไม่ใส่ region ตอนสร้าง), metrics `gateway_mesh_heartbeat_count`, `gateway_mesh_proprietary_event_count`, `gateway_mesh_relayed_uplink_count`
+- API (เพิ่มอย่างเดียว): `GetRelayGatewayResponse.mesh_state`, `SendRelayGatewayCommand`, `ListRelayGatewayEvents`; GatewayBackend มี `send_mesh_command`; lrwn `DevAddr` มี `Deserialize`
+- UI: แท็บ Mesh ในหน้า relay gateway (path, ส่ง command แบบ HEX, ตาราง events)
+- regenerate Go (`api/go/api/gateway*.pb.go`, protoc 3.19.1 จาก grpc-tools + plugins ใน `.mioty-pr/bin`) และ grpc-web (gitignored)
+- ผลตรวจ: SQLite 292/292, PostgreSQL 291/291, lrwn 174, UI 114/114 + type-check/lint/build ผ่าน; ยังไม่ได้ทดสอบกับ Gateway Mesh จริง
+
+## Rust 1.100.1 + upstream PRs + CPU builds — 8 ธันวาคม 2026
+
+- ผู้ใช้ตัดสินใจ: ใช้ Rust ล่าสุด ไม่ต้องรักษาความเข้ากันได้กับ toolchain ของ upstream; `rust-toolchain.toml` = 1.100.1, `rust-version = "1.100"` ใน workspace
+- merge `upstream/master` (4.20.2, รวม security fixes auth/tenant/fuota และ sqlite bundled) แบบ `--no-commit` — ยังไม่ commit
+- นำ PR upstream ที่ยังเปิดอยู่เข้ามา: #1085 (config `$NAME`), #1084 (gateway downlink_priority), #1077 (dedup TTL / frame log), #1036 (join-accept ซ้ำผ่าน relay), #1095 (ACK ที่ uplink แรก), #1067 (OIDC back-channel logout, opt-in); ปรับ test ของ #1067 ให้เข้ากับ rsa 0.10 / jsonwebtoken 12 และย้าย test ของ #1077 ไป `mod dedup_test`
+- ไม่ได้นำเข้า: #1091 (catalog API ใหญ่), #1020 (mTLS, ผู้เขียนบอกยังทดสอบไม่ครบ), #1083 (มี responsive UI แล้ว), #578 (เก่า)
+- CPU: เพิ่ม `[profile.release-perf]` (opt-level 3) และ make targets `release-native`, `release-amd64-v3`, `release-amd64-v4`, `release-arm64-cpu`; `dist` ยังเป็น baseline; log CPU features ตอนเริ่ม (`helpers/cpu.rs`)
+- benchmark (i9-12900H): opt-level z→3 เร็วขึ้น 2–4x; v3+AES-NI ทำ CMAC 2x; `+sha` ร่วมกับ AVX2 ตอน compile ทำ sha2 ช้าลง ~90x จึงใส่ `-sha` ใน release-native; v4 SIGILL บน Alder Lake
+- ผลตรวจ Rust 1.100.1: SQLite 288/288, PostgreSQL 287/287, lrwn 173, lrwn-filters 3, backend 6; fmt ผ่าน; clippy 0 error (warnings ส่วนใหญ่เป็น `await_holding_lock` ใน test ของ upstream)
+
 ## ข้อ 2 (upstream SQLite transaction) — 23 พฤศจิกายน 2026
 
 - branch มี upstream/master ล่าสุด (`3f8dad84`) แล้ว รวม commit `62b1eb99` (#1065, `write_transaction!` / BEGIN IMMEDIATE); `git log` ไม่มี upstream commit ค้าง

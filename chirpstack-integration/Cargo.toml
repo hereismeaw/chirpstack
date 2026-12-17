@@ -6,10 +6,11 @@
   version.workspace = true
   authors.workspace = true
   edition.workspace = true
+  rust-version.workspace = true
   repository.workspace = true
 
 [dependencies]
-  chirpstack_api = { path = "../api/rust", version = "4.20.1-test.2" }
+  chirpstack_api = { path = "../api/rust", version = "4.20.2" }
   redis = { workspace = true, features = ["cluster-async"] }
   anyhow.workspace = true
   tracing.workspace = true

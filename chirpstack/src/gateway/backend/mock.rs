@@ -12,10 +12,13 @@ static DOWNLINK_FRAMES: LazyLock<RwLock<Vec<gw::DownlinkFrame>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 static GATEWAY_CONFIGURATIONS: LazyLock<RwLock<Vec<gw::GatewayConfiguration>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
+static MESH_COMMANDS: LazyLock<RwLock<Vec<gw::MeshCommand>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub async fn reset() {
     DOWNLINK_FRAMES.write().await.drain(..);
     GATEWAY_CONFIGURATIONS.write().await.drain(..);
+    MESH_COMMANDS.write().await.drain(..);
 }
 
 pub struct Backend {}
@@ -34,6 +37,11 @@ impl GatewayBackend for Backend {
         GATEWAY_CONFIGURATIONS.write().await.push(gw_conf.clone());
         Ok(())
     }
+
+    async fn send_mesh_command(&self, cmd: &chirpstack_api::gw::MeshCommand) -> Result<()> {
+        MESH_COMMANDS.write().await.push(cmd.clone());
+        Ok(())
+    }
 }
 
 pub async fn get_downlink_frames() -> Vec<gw::DownlinkFrame> {
@@ -42,4 +50,8 @@ pub async fn get_downlink_frames() -> Vec<gw::DownlinkFrame> {
 
 pub async fn get_gateway_configurations() -> Vec<gw::GatewayConfiguration> {
     GATEWAY_CONFIGURATIONS.write().await.drain(..).collect()
+}
+
+pub async fn get_mesh_commands() -> Vec<gw::MeshCommand> {
+    MESH_COMMANDS.write().await.drain(..).collect()
 }

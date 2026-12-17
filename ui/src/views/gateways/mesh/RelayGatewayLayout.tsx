@@ -1,11 +1,15 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 
-import { Route, Routes, Link, useParams, useNavigate } from "react-router";
+import { Route, Routes, Link, useParams, useNavigate, useLocation } from "react-router";
 
-import { Space, Breadcrumb, Card, Button } from "antd";
+import { Space, Breadcrumb, Card, Button, Menu } from "antd";
 
 import type { Tenant } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
-import type { RelayGateway, GetRelayGatewayResponse } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
+import type {
+  RelayGateway,
+  GetRelayGatewayResponse,
+  RelayGatewayMeshState,
+} from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 import { GetRelayGatewayRequest, DeleteRelayGatewayRequest } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 
 import Admin from "../../../components/Admin";
@@ -15,6 +19,7 @@ import DeleteConfirm from "../../../components/DeleteConfirm";
 import PageHeader from "../../../components/PageHeader";
 
 import EditRelayGateway from "./EditRelayGateway";
+import RelayGatewayMesh from "./RelayGatewayMesh";
 import { useTitle } from "../../helpers";
 
 interface IProps {
@@ -24,18 +29,26 @@ interface IProps {
 function RelayGatewayLayout(props: IProps) {
   const { relayId } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [relayGateway, setRelayGateway] = useState<RelayGateway | undefined>(undefined);
+  const [meshState, setMeshState] = useState<RelayGatewayMeshState | undefined>(undefined);
   useTitle("Tenants", props.tenant.getName(), "Gateway Mesh", "Relay Gateways", relayGateway?.getName());
 
-  useEffect(() => {
+  const tenantId = props.tenant.getId();
+  const loadRelayGateway = useCallback(() => {
     const req = new GetRelayGatewayRequest();
-    req.setTenantId(props.tenant.getId());
+    req.setTenantId(tenantId);
     req.setRelayId(relayId!);
 
     GatewayStore.getRelayGateway(req, (resp: GetRelayGatewayResponse) => {
       setRelayGateway(resp.getRelayGateway());
+      setMeshState(resp.getMeshState());
     });
-  }, [props, relayId]);
+  }, [tenantId, relayId]);
+
+  useEffect(() => {
+    loadRelayGateway();
+  }, [loadRelayGateway]);
 
   const deleteRelayGateway = () => {
     const req = new DeleteRelayGatewayRequest();
@@ -43,13 +56,16 @@ function RelayGatewayLayout(props: IProps) {
     req.setRelayId(relayId!);
 
     GatewayStore.deleteRelayGateway(req, () => {
-      navigate(`/tenants/${props.tenant.getId()}/gateways/mesh/relays`);
+      void navigate(`/tenants/${props.tenant.getId()}/gateways/mesh/relays`);
     });
   };
 
   if (!relayGateway) {
     return null;
   }
+
+  const tab = location.pathname.endsWith("/mesh") ? "mesh" : "edit";
+  const baseUrl = `/tenants/${tenantId}/gateways/mesh/relays/${relayGateway.getRelayId()}`;
 
   const isGatewayAdmin =
     SessionStore.isAdmin() ||
@@ -83,8 +99,29 @@ function RelayGatewayLayout(props: IProps) {
         ]}
       />
       <Card>
+        <Menu
+          mode="horizontal"
+          selectedKeys={[tab]}
+          style={{ marginBottom: 24 }}
+          items={[
+            { key: "edit", label: <Link to={`${baseUrl}/edit`}>Configuration</Link> },
+            { key: "mesh", label: <Link to={`${baseUrl}/mesh`}>Mesh</Link> },
+          ]}
+        />
         <Routes>
           <Route path="/edit" element={<EditRelayGateway relayGateway={relayGateway} />} />
+          <Route
+            path="/mesh"
+            element={
+              <RelayGatewayMesh
+                tenantId={tenantId}
+                relayId={relayGateway.getRelayId()}
+                meshState={meshState}
+                isGatewayAdmin={isGatewayAdmin}
+                onRefresh={loadRelayGateway}
+              />
+            }
+          />
         </Routes>
       </Card>
     </Space>

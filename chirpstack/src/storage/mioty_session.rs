@@ -307,6 +307,7 @@ mod tests {
             lease_until: now,
             kind: "uplink".into(),
             rx_key: None,
+            attempts: 0,
         };
         assert!(
             super::super::mioty::accept_event_with_lease(

@@ -1,8 +1,17 @@
 use std::env;
-use std::sync::{LazyLock, Mutex, Once};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{LazyLock, Once};
 use std::time::Duration;
 
 use crate::{adr, config, region, storage};
+
+use crate::storage::{device, device_queue, fields};
+use crate::{gateway::backend as gateway_backend, integration, uplink};
+use chirpstack_api::{gw, internal};
+use lrwn::EUI64;
+use lrwn::region::CommonName;
+use uuid::Uuid;
 
 mod assert;
 mod class_a_pr_test;
@@ -19,16 +28,19 @@ mod tx_ack_test;
 
 static TRACING_INIT: Once = Once::new();
 
-static TEST_MUX: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+// An async mutex: the guard is held across awaits for the whole test, and a
+// failing test does not poison it (which used to fail every following test).
+static TEST_MUX: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-pub async fn prepare<'a>() -> std::sync::MutexGuard<'a, ()> {
+pub async fn prepare() -> tokio::sync::MutexGuard<'static, ()> {
     dotenv::dotenv().ok();
     dotenv::from_filename(".env.local").ok();
 
     // Set a mutex lock to make sure database dependent tests are not overlapping. At the end of
     // the function the guard is returned, so that the mutex guard can be kept during the lifetime
     // of the function running the tests.
-    let guard = TEST_MUX.lock().unwrap();
+    let guard = TEST_MUX.lock().await;
+    crate::mioty::keyring::reset();
 
     // Set logger
     TRACING_INIT.call_once(|| {
@@ -97,4 +109,75 @@ pub async fn prepare<'a>() -> std::sync::MutexGuard<'a, ()> {
     adr::setup().await.unwrap();
 
     guard
+}
+
+type Function = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>>>;
+
+struct UplinkTest {
+    name: String,
+    dev_eui: EUI64,
+    device_queue_items: Vec<device_queue::DeviceQueueItem>,
+    before_func: Option<Function>,
+    after_func: Option<Function>,
+    device_session: Option<internal::DeviceSession>,
+    tx_info: gw::UplinkTxInfo,
+    rx_info: gw::UplinkRxInfo,
+    phy_payload: lrwn::PhyPayload,
+    assert: Vec<assert::Validator>,
+}
+
+async fn run_test(t: &UplinkTest) {
+    println!("> {}", t.name);
+    storage::reset_redis().await.unwrap();
+
+    integration::set_mock().await;
+    gateway_backend::set_backend("eu868", Box::new(gateway_backend::mock::Backend {})).await;
+
+    integration::mock::reset().await;
+    gateway_backend::mock::reset().await;
+
+    device_queue::flush_for_dev_eui(&t.dev_eui).await.unwrap();
+    device::partial_update(
+        t.dev_eui,
+        &device::DeviceChangeset {
+            device_session: Some(
+                t.device_session
+                    .as_ref()
+                    .map(fields::DeviceSession::from)
+                    .clone(),
+            ),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    if let Some(f) = &t.before_func {
+        f().await;
+    }
+
+    for qi in &t.device_queue_items {
+        let _ = device_queue::enqueue_item(qi.clone()).await.unwrap();
+    }
+
+    uplink::handle_uplink(
+        CommonName::EU868,
+        "eu868",
+        Uuid::new_v4(),
+        gw::UplinkFrameSet {
+            phy_payload: t.phy_payload.to_vec().unwrap(),
+            tx_info: Some(t.tx_info.clone()),
+            rx_info: vec![t.rx_info.clone()],
+        },
+    )
+    .await
+    .unwrap();
+
+    for assert in &t.assert {
+        assert().await;
+    }
+
+    if let Some(f) = &t.after_func {
+        f().await;
+    }
 }

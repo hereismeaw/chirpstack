@@ -27,6 +27,7 @@ import TenantLoader from "./views/tenants/TenantLoader";
 
 // api keys
 import ListAdminApiKeys from "./views/api-keys/ListAdminApiKeys";
+import MiotyKeyManagement from "./views/mioty/MiotyKeyManagement";
 import CreateAdminApiKey from "./views/api-keys/CreateAdminApiKey";
 
 // regions
@@ -122,6 +123,7 @@ function App() {
                   <Route path="/users/:userId/password" element={<ChangeUserPassword />} />
 
                   <Route path="/api-keys" element={<ListAdminApiKeys />} />
+                  <Route path="/mioty/keys" element={<MiotyKeyManagement />} />
                   <Route path="/api-keys/create" element={<CreateAdminApiKey />} />
 
                   <Route path="/device-profiles/vendors" element={<ListDeviceProfileVendors />} />

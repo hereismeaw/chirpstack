@@ -27,7 +27,7 @@ use crate::{codec, devaddr::get_random_dev_addr};
 /// (mioty endpoints may use either kind, for compatibility with endpoints
 /// created before device-profiles had a protocol.)
 async fn reject_mioty_profile_for_lorawan(dp_id: Uuid) -> Result<(), Status> {
-    if let Ok(dp) = device_profile::get(&dp_id.into()).await
+    if let Ok(dp) = device_profile::get(&dp_id).await
         && dp.protocol != 0
     {
         return Err(Status::invalid_argument(
@@ -239,7 +239,7 @@ impl DeviceService for Device {
             let old_app = crate::storage::application::get(&existing.application_id)
                 .await
                 .map_err(|e| e.status())?;
-            let new_app = crate::storage::application::get(&app_id.into())
+            let new_app = crate::storage::application::get(&app_id)
                 .await
                 .map_err(|e| e.status())?;
             if old_app.tenant_id != new_app.tenant_id {

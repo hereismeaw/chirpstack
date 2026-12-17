@@ -308,7 +308,6 @@ pub mod test {
                 is_active: true,
                 email: "foo@bar".into(),
                 note: "test user".into(),
-                ..Default::default()
             }),
             get_resp.get_ref().user
         );
@@ -321,7 +320,6 @@ pub mod test {
                 is_active: true,
                 email: "foo@bar".into(),
                 note: "updated user".into(),
-                ..Default::default()
             }),
         };
         let mut up_req = Request::new(up_req);
@@ -346,7 +344,6 @@ pub mod test {
                 is_active: true,
                 email: "foo@bar".into(),
                 note: "updated user".into(),
-                ..Default::default()
             }),
             get_resp.get_ref().user
         );

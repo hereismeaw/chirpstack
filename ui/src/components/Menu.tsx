@@ -18,6 +18,7 @@ import {
   CloudServerOutlined,
   ProfileOutlined,
   TeamOutlined,
+  SafetyCertificateOutlined,
 } from "@ant-design/icons";
 
 import type { GetTenantResponse, ListTenantsResponse } from "@chirpstack/chirpstack-api-grpc-web/api/tenant_pb";
@@ -139,6 +140,11 @@ export function buildMenuItems(isAdmin: boolean, tenantId: string): MenuItems {
         icon: <KeyOutlined />,
         label: <Link to="/api-keys">Server API Keys</Link>,
       },
+      {
+        key: "ns-mioty-keys",
+        icon: <SafetyCertificateOutlined />,
+        label: <Link to="/mioty/keys">mioty Key Management</Link>,
+      },
     );
   }
   if (hasTenant) {
@@ -181,6 +187,9 @@ export function selectedKeyForPath(path: string): string {
   }
   if (/\/api-keys(\/([\w-]{36}\/edit|create))?/g.exec(path)) {
     key = "ns-api-keys";
+  }
+  if (path.startsWith("/mioty/keys")) {
+    key = "ns-mioty-keys";
   }
   if (/\/device-profiles\/vendors.*/g.exec(path)) {
     key = "ns-device-profiles";

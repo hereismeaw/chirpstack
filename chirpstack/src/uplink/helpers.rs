@@ -194,7 +194,7 @@ mod test {
     fn test_get_rx_timestamp_no_drift() {
         let now = Utc::now();
         let rx_info = gw::UplinkRxInfo {
-            gw_time: Some(now.try_into().unwrap()),
+            gw_time: Some(now.into()),
             ..Default::default()
         };
 
@@ -206,7 +206,7 @@ mod test {
     fn test_get_rx_timestamp_drift() {
         let now = Utc::now() - chrono::Duration::seconds(60);
         let rx_info = gw::UplinkRxInfo {
-            gw_time: Some(now.try_into().unwrap()),
+            gw_time: Some(now.into()),
             ..Default::default()
         };
 
@@ -215,7 +215,7 @@ mod test {
 
         let now = Utc::now() + chrono::Duration::seconds(60);
         let rx_info = gw::UplinkRxInfo {
-            gw_time: Some(now.try_into().unwrap()),
+            gw_time: Some(now.into()),
             ..Default::default()
         };
 
@@ -227,7 +227,7 @@ mod test {
     fn test_get_rx_timestamp_chrono_no_drift() {
         let now = Utc::now();
         let rx_info = gw::UplinkRxInfo {
-            gw_time: Some(now.try_into().unwrap()),
+            gw_time: Some(now.into()),
             ..Default::default()
         };
 
@@ -239,7 +239,7 @@ mod test {
     fn test_get_rx_timestamp_chrono_drift() {
         let now = Utc::now() - chrono::Duration::seconds(60);
         let rx_info = gw::UplinkRxInfo {
-            gw_time: Some(now.try_into().unwrap()),
+            gw_time: Some(now.into()),
             ..Default::default()
         };
 
@@ -248,7 +248,7 @@ mod test {
 
         let now = Utc::now() + chrono::Duration::seconds(60);
         let rx_info = gw::UplinkRxInfo {
-            gw_time: Some(now.try_into().unwrap()),
+            gw_time: Some(now.into()),
             ..Default::default()
         };
 

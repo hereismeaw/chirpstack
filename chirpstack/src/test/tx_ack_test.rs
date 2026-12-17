@@ -89,7 +89,7 @@ async fn test_class_b() {
         mic: Some([1, 2, 3, 4]),
     };
 
-    let _ = downlink_frame::save(&internal::DownlinkFrame {
+    downlink_frame::save(&internal::DownlinkFrame {
         downlink_id: 1234,
         dev_eui: dev.dev_eui.to_vec(),
         device_queue_item_id: qi.id.as_bytes().to_vec(),

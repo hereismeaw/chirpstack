@@ -453,6 +453,7 @@ diesel::joinable!(tenant_user_device_profile -> device_profile (device_profile_i
 diesel::joinable!(tenant_user_device_profile -> user (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    mioty_data_key,
     mioty_gateway_rf,
     mioty_device,
     mioty_gateway_session,
@@ -526,6 +527,7 @@ diesel::table! {
         lease_until -> TimestamptzSqlite,
         kind -> Text,
         rx_key -> Nullable<Text>,
+        attempts -> Integer,
     }
 }
 
@@ -545,3 +547,13 @@ diesel::table! {
     }
 }
 diesel::joinable!(mioty_gateway_rf -> gateway (gateway_id));
+
+diesel::table! {
+    mioty_data_key (id) {
+        id -> Integer,
+        wrapped_key -> Binary,
+        master_key_fingerprint -> Binary,
+        active -> Bool,
+        created_at -> TimestamptzSqlite,
+    }
+}

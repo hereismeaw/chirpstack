@@ -34,6 +34,28 @@ service GatewayService {
     option (google.api.http) = {get: "/api/mioty/service-center"};
   }
 
+  // Encryption at rest of the mioty End Point keys. Global administrators only.
+  rpc GetMiotyKeyStatus(google.protobuf.Empty) returns (GetMiotyKeyStatusResponse) {
+    option (google.api.http) = {get: "/api/mioty/keys"};
+  }
+
+  // Replace the master key of the server. The data keys are re-wrapped and the
+  // previous key file is kept as a backup next to it. With several server
+  // instances, copy the new key file to every instance.
+  rpc RotateMiotyMasterKey(google.protobuf.Empty) returns (RotateMiotyMasterKeyResponse) {
+    option (google.api.http) = {post: "/api/mioty/keys/master/rotate" body: "*"};
+  }
+
+  // Return the master key for an offline backup. Store it securely.
+  rpc ExportMiotyMasterKey(google.protobuf.Empty) returns (ExportMiotyMasterKeyResponse) {
+    option (google.api.http) = {post: "/api/mioty/keys/master/export" body: "*"};
+  }
+
+  // Create a new data key and re-encrypt every End Point key with it.
+  rpc RotateMiotyDataKey(google.protobuf.Empty) returns (RotateMiotyDataKeyResponse) {
+    option (google.api.http) = {post: "/api/mioty/keys/data/rotate" body: "*"};
+  }
+
   // Create creates the given gateway.
   rpc Create(CreateGatewayRequest) returns (google.protobuf.Empty) {
     option (google.api.http) = {
@@ -102,6 +124,24 @@ service GatewayService {
   // Delete the given Relay Gateway.
   rpc DeleteRelayGateway(DeleteRelayGatewayRequest) returns (google.protobuf.Empty) {
     option (google.api.http) = {delete: "/api/gateways/relay-gateways/{tenant_id}/{relay_id}"};
+  }
+
+  // Send a proprietary Gateway Mesh command to the given Relay Gateway.
+  // The command is sent through the Border Gateway that forwarded the last
+  // heartbeat of the Relay Gateway. The Relay Gateway executes the command
+  // configured for the command type and returns its output as a proprietary
+  // event with the same type (see ListRelayGatewayEvents).
+  rpc SendRelayGatewayCommand(SendRelayGatewayCommandRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      post: "/api/gateways/relay-gateways/{tenant_id}/{relay_id}/command"
+      body: "*"
+    };
+  }
+
+  // List the most recent Gateway Mesh events of the given Relay Gateway
+  // (newest first). Events are kept in Redis for a limited time.
+  rpc ListRelayGatewayEvents(ListRelayGatewayEventsRequest) returns (ListRelayGatewayEventsResponse) {
+    option (google.api.http) = {get: "/api/gateways/relay-gateways/{tenant_id}/{relay_id}/events"};
   }
 }
 
@@ -371,6 +411,99 @@ message GetRelayGatewayResponse {
 
   // Last seen at timestamp.
   google.protobuf.Timestamp last_seen_at = 4;
+
+  // Mesh state reported by the last heartbeat.
+  // Not set when no heartbeat has been received (or it expired from Redis).
+  RelayGatewayMeshState mesh_state = 5;
+}
+
+// Mesh state of a Relay Gateway, from its last heartbeat.
+message RelayGatewayMeshState {
+  // Gateway ID (EUI64) of the Border Gateway that forwarded the heartbeat.
+  string border_gateway_id = 1;
+
+  // Heartbeat timestamp (second precision).
+  google.protobuf.Timestamp time = 2;
+
+  // Relay path from the Relay Gateway towards the Border Gateway.
+  // The first item is the first Relay Gateway that received the heartbeat
+  // from this Relay Gateway; RSSI and SNR are of the hop into that relay.
+  // An empty path means the Border Gateway received it directly.
+  repeated RelayGatewayMeshHop relay_path = 3;
+}
+
+message RelayGatewayMeshHop {
+  // Relay ID (4 byte HEX).
+  string relay_id = 1;
+
+  // RSSI.
+  int32 rssi = 2;
+
+  // SNR.
+  int32 snr = 3;
+}
+
+message SendRelayGatewayCommandRequest {
+  // Tenant ID.
+  string tenant_id = 1;
+
+  // Relay ID (4 byte HEX).
+  string relay_id = 2;
+
+  // Command type (128 - 255, proprietary).
+  uint32 command_type = 3;
+
+  // Command payload (max. 255 bytes, the usable size also depends on the
+  // data-rate of the mesh).
+  bytes payload = 4;
+}
+
+message ListRelayGatewayEventsRequest {
+  // Tenant ID.
+  string tenant_id = 1;
+
+  // Relay ID (4 byte HEX).
+  string relay_id = 2;
+
+  // Max number of events to return (default and max 100).
+  uint32 limit = 3;
+}
+
+message ListRelayGatewayEventsResponse {
+  // Events (newest first).
+  repeated RelayGatewayEvent result = 1;
+}
+
+enum RelayGatewayEventKind {
+  // Heartbeat received from the Relay Gateway.
+  HEARTBEAT = 0;
+
+  // Proprietary event received from the Relay Gateway (e.g. a command response).
+  PROPRIETARY = 1;
+
+  // Proprietary command sent to the Relay Gateway through the API.
+  COMMAND = 2;
+}
+
+message RelayGatewayEvent {
+  // Timestamp.
+  google.protobuf.Timestamp time = 1;
+
+  // Event kind.
+  RelayGatewayEventKind kind = 2;
+
+  // Gateway ID (EUI64) of the Border Gateway.
+  string border_gateway_id = 3;
+
+  // Event or command type (PROPRIETARY and COMMAND only).
+  uint32 type = 4;
+
+  // Payload (PROPRIETARY and COMMAND only).
+  bytes payload = 5;
+
+  // Number of radio hops between the Relay Gateway and the Border Gateway
+  // (HEARTBEAT only, 1 = received directly by the Border Gateway).
+  uint32 hop_count = 6;
 }
 
 message ListRelayGatewaysRequest {
@@ -560,4 +693,41 @@ message GetMiotyServiceCenterResponse {
   // Ownership rows ordered by Base Station EUI. At most 200 are returned;
   // active_session_count is not limited.
   repeated MiotyBaseStationSession sessions = 16;
+}
+
+message GetMiotyKeyStatusResponse {
+  // End Point keys are encrypted (mioty.master_key_file is configured).
+  bool enabled = 1;
+  // Path of the master key file on the answering server instance.
+  string master_key_file = 2;
+  // Identifies the master key without revealing it (HEX, 8 bytes). Compare it
+  // with the fingerprint of a backup.
+  string master_key_fingerprint = 3;
+  uint32 active_data_key_id = 4;
+  google.protobuf.Timestamp active_data_key_created_at = 5;
+  uint32 data_key_count = 6;
+  // mioty End Points of all tenants.
+  uint32 end_point_count = 7;
+  // End Points with at least one key stored unencrypted.
+  uint32 unencrypted_end_point_count = 8;
+  // End Points with a key encrypted by an earlier data key.
+  uint32 previous_data_key_end_point_count = 9;
+}
+
+message RotateMiotyMasterKeyResponse {
+  string master_key_fingerprint = 1;
+  // Previous key file, kept on the answering server instance.
+  string backup_file = 2;
+}
+
+message ExportMiotyMasterKeyResponse {
+  // Master key (HEX, 32 bytes): the content of the master key file.
+  string master_key = 1;
+  string master_key_fingerprint = 2;
+}
+
+message RotateMiotyDataKeyResponse {
+  uint32 data_key_id = 1;
+  // End Points whose keys were re-encrypted.
+  uint32 end_point_count = 2;
 }

@@ -11,10 +11,10 @@ use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prost::Message;
 use rand::RngExt;
-use rumqttc::{
-    AsyncClient, ConnectReturnCode, Event, Incoming, MqttOptions, Publish, PublishOptions, QoS,
-    SubscribeReasonCode, Transport, tokio_rustls::rustls,
-};
+use rumqttc::Transport;
+use rumqttc::tokio_rustls::rustls;
+use rumqttc::v5::mqttbytes::v5::{ConnectReturnCode, Publish, SubscribeReasonCode};
+use rumqttc::v5::{AsyncClient, Event, Incoming, MqttOptions, mqttbytes::QoS};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
@@ -123,9 +123,9 @@ impl<'a> MqttBackend<'a> {
             MqttOptions::parse_url(format!("{}?client_id={}", conf.server, client_id))?;
         mqtt_opts.set_clean_start(conf.clean_session);
         mqtt_opts.set_session_expiry_interval(Some(conf.session_expiry_interval.as_secs() as u32));
-        mqtt_opts.set_keep_alive(conf.keep_alive_interval.as_secs() as u16);
+        mqtt_opts.set_keep_alive(conf.keep_alive_interval);
         if !conf.username.is_empty() || !conf.password.is_empty() {
-            mqtt_opts.set_credentials(&conf.username, conf.password.clone());
+            mqtt_opts.set_credentials(&conf.username, &conf.password);
         }
 
         if !conf.ca_cert.is_empty() || !conf.tls_cert.is_empty() || !conf.tls_key.is_empty() {
@@ -156,9 +156,7 @@ impl<'a> MqttBackend<'a> {
             mqtt_opts.set_transport(Transport::tls_with_config(client_conf.into()));
         }
 
-        let (client, mut eventloop) = AsyncClient::builder(mqtt_opts)
-            .capacity(conf.channel_capacity)
-            .build();
+        let (client, mut eventloop) = AsyncClient::new(mqtt_opts, conf.channel_capacity);
 
         let b = MqttBackend {
             client,
@@ -320,9 +318,7 @@ impl GatewayBackend for MqttBackend<'_> {
         };
 
         info!(region_id = %self.region_config_id, gateway_id = %df.gateway_id, topic = %topic, json = json, "Sending downlink frame");
-        self.client
-            .publish(topic, b, PublishOptions::new(self.qos))
-            .await?;
+        self.client.publish(topic, self.qos, false, b).await?;
         trace!("Message published");
 
         Ok(())
@@ -345,9 +341,28 @@ impl GatewayBackend for MqttBackend<'_> {
         };
 
         info!(region_id = %self.region_config_id, gateway_id = %gw_conf.gateway_id, topic = %topic, json = json, "Sending gateway configuration");
-        self.client
-            .publish(topic, b, PublishOptions::new(self.qos))
-            .await?;
+        self.client.publish(topic, self.qos, false, b).await?;
+        trace!("Message published");
+
+        Ok(())
+    }
+
+    async fn send_mesh_command(&self, cmd: &chirpstack_api::gw::MeshCommand) -> Result<()> {
+        COMMAND_COUNTER
+            .get_or_create(&CommandLabels {
+                command: "mesh".to_string(),
+            })
+            .inc();
+        // Sent to the Border Gateway, which forwards it into the mesh.
+        let topic = self.get_command_topic(&cmd.gateway_id, "mesh")?;
+        let json = gateway_is_json(&cmd.gateway_id);
+        let b = match json {
+            true => serde_json::to_vec(&cmd)?,
+            false => cmd.encode_to_vec(),
+        };
+
+        info!(region_id = %self.region_config_id, gateway_id = %cmd.gateway_id, relay_id = %cmd.relay_id, topic = %topic, json = json, "Sending mesh command");
+        self.client.publish(topic, self.qos, false, b).await?;
         trace!("Message published");
 
         Ok(())
@@ -459,13 +474,13 @@ async fn message_callback(
     }()
     .err();
 
-    if err.is_some() {
+    if let Some(err) = &err {
         error!(
             region_id = %region_config_id,
             topic = %topic,
             qos = ?p.qos,
             "Processing gateway event error: {}",
-            err.as_ref().unwrap()
+            err
         );
     }
 }

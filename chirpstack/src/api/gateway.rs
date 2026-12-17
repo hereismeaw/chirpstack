@@ -16,7 +16,7 @@ use crate::certificate;
 use crate::storage::{
     fields,
     gateway::{self, RelayId},
-    metrics,
+    metrics, relay_mesh,
 };
 
 pub struct Gateway {
@@ -84,6 +84,53 @@ impl GatewayService for Gateway {
         Ok(Response::new(
             crate::mioty::service_center_status(tenant_id.into()).await?,
         ))
+    }
+
+    async fn get_mioty_key_status(
+        &self,
+        request: Request<()>,
+    ) -> Result<Response<api::GetMiotyKeyStatusResponse>, Status> {
+        self.validator
+            .validate(request.extensions(), validator::ValidateIsAdmin::new())
+            .await?;
+        Ok(Response::new(crate::mioty::key_status().await?))
+    }
+
+    async fn rotate_mioty_master_key(
+        &self,
+        request: Request<()>,
+    ) -> Result<Response<api::RotateMiotyMasterKeyResponse>, Status> {
+        self.validator
+            .validate(request.extensions(), validator::ValidateIsAdmin::new())
+            .await?;
+        Ok(Response::new(crate::mioty::rotate_master_key().await?))
+    }
+
+    async fn export_mioty_master_key(
+        &self,
+        request: Request<()>,
+    ) -> Result<Response<api::ExportMiotyMasterKeyResponse>, Status> {
+        self.validator
+            .validate(request.extensions(), validator::ValidateIsAdmin::new())
+            .await?;
+        let subject = match request.extensions().get::<super::auth::AuthID>() {
+            Some(super::auth::AuthID::User(id)) => format!("user {id}"),
+            Some(super::auth::AuthID::Key(id)) => format!("api key {id}"),
+            _ => "unknown".into(),
+        };
+        let resp = crate::mioty::export_master_key()?;
+        tracing::warn!(%subject, fingerprint = %resp.master_key_fingerprint, "mioty master key exported");
+        Ok(Response::new(resp))
+    }
+
+    async fn rotate_mioty_data_key(
+        &self,
+        request: Request<()>,
+    ) -> Result<Response<api::RotateMiotyDataKeyResponse>, Status> {
+        self.validator
+            .validate(request.extensions(), validator::ValidateIsAdmin::new())
+            .await?;
+        Ok(Response::new(crate::mioty::rotate_data_key().await?))
     }
 
     async fn update_mioty_rf_config(
@@ -258,6 +305,13 @@ impl GatewayService for Gateway {
             crate::mioty::update_gateway(&existing, req_gw).await?;
         }
 
+        // A downlink_priority of 0 means the request did not set it.
+        let downlink_priority = if req_gw.downlink_priority == 0 {
+            existing.downlink_priority
+        } else {
+            req_gw.downlink_priority as i16
+        };
+
         // update
         let _ = gateway::update(gateway::Gateway {
             gateway_id: gw_id,
@@ -268,7 +322,7 @@ impl GatewayService for Gateway {
             altitude: alt,
             tags: fields::KeyValue::new(req_gw.tags.clone()),
             stats_interval_secs: req_gw.stats_interval as i32,
-            downlink_priority: req_gw.downlink_priority as i16,
+            downlink_priority,
             ..Default::default()
         })
         .await
@@ -933,6 +987,9 @@ impl GatewayService for Gateway {
         let relay = gateway::get_relay_gateway(tenant_id, relay_id)
             .await
             .map_err(|e| e.status())?;
+        let heartbeat = relay_mesh::get_heartbeat(&tenant_id, &relay_id)
+            .await
+            .map_err(|e| e.status())?;
 
         let mut resp = Response::new(api::GetRelayGatewayResponse {
             relay_gateway: Some(api::RelayGateway {
@@ -949,6 +1006,19 @@ impl GatewayService for Gateway {
                 .last_seen_at
                 .as_ref()
                 .map(helpers::datetime_to_prost_timestamp),
+            mesh_state: heartbeat.map(|hb| api::RelayGatewayMeshState {
+                border_gateway_id: hb.border_gateway_id.to_string(),
+                time: Some(helpers::datetime_to_prost_timestamp(&hb.time)),
+                relay_path: hb
+                    .relay_path
+                    .iter()
+                    .map(|h| api::RelayGatewayMeshHop {
+                        relay_id: h.relay_id.to_string(),
+                        rssi: h.rssi,
+                        snr: h.snr,
+                    })
+                    .collect(),
+            }),
         });
 
         resp.metadata_mut()
@@ -1020,8 +1090,165 @@ impl GatewayService for Gateway {
         gateway::delete_relay_gateway(tenant_id, relay_id)
             .await
             .map_err(|e| e.status())?;
+        relay_mesh::delete(&tenant_id, &relay_id)
+            .await
+            .map_err(|e| e.status())?;
 
         let mut resp = Response::new(());
+        resp.metadata_mut()
+            .insert("x-log-tenant_id", req.tenant_id.parse().unwrap());
+        resp.metadata_mut()
+            .insert("x-log-relay_id", req.relay_id.parse().unwrap());
+
+        Ok(resp)
+    }
+
+    async fn send_relay_gateway_command(
+        &self,
+        request: Request<api::SendRelayGatewayCommandRequest>,
+    ) -> Result<Response<()>, Status> {
+        let req = request.get_ref();
+        let tenant_id = Uuid::from_str(&req.tenant_id).map_err(|e| e.status())?;
+        let relay_id = RelayId::from_str(&req.relay_id).map_err(|e| e.status())?;
+
+        // Same permission as updating the Relay Gateway.
+        self.validator
+            .validate(
+                request.extensions(),
+                validator::ValidateGatewaysAccess::new(validator::Flag::Create, tenant_id),
+            )
+            .await?;
+
+        // Gateway Mesh: 128 - 255 are proprietary commands, the value length is one byte.
+        let command_type = u8::try_from(req.command_type)
+            .ok()
+            .filter(|v| *v >= 128)
+            .ok_or_else(|| Status::invalid_argument("command_type must be between 128 and 255"))?;
+        if req.payload.len() > 255 {
+            return Err(Status::invalid_argument(
+                "payload must not exceed 255 bytes",
+            ));
+        }
+
+        let _ = gateway::get_relay_gateway(tenant_id, relay_id)
+            .await
+            .map_err(|e| e.status())?;
+        let heartbeat = relay_mesh::get_heartbeat(&tenant_id, &relay_id)
+            .await
+            .map_err(|e| e.status())?
+            .ok_or_else(|| {
+                Status::failed_precondition(
+                    "No heartbeat received from this Relay Gateway, its Border Gateway is unknown",
+                )
+            })?;
+
+        let border_gw = gateway::get(&heartbeat.border_gateway_id)
+            .await
+            .map_err(|e| e.status())?;
+        if Uuid::from(border_gw.tenant_id) != tenant_id {
+            return Err(Status::failed_precondition(
+                "The Border Gateway of this Relay Gateway belongs to another tenant",
+            ));
+        }
+        let region_config_id = border_gw
+            .properties
+            .get("region_config_id")
+            .cloned()
+            .unwrap_or_default();
+        if region_config_id.is_empty() {
+            return Err(Status::failed_precondition(
+                "The region of the Border Gateway is unknown (no stats received yet)",
+            ));
+        }
+
+        let cmd = chirpstack_api::gw::MeshCommand {
+            gateway_id: heartbeat.border_gateway_id.to_string(),
+            relay_id: relay_id.to_string(),
+            commands: vec![chirpstack_api::gw::MeshCommandItem {
+                command: Some(chirpstack_api::gw::mesh_command_item::Command::Proprietary(
+                    chirpstack_api::gw::MeshCommandProprietary {
+                        command_type: command_type.into(),
+                        payload: req.payload.clone(),
+                    },
+                )),
+            }],
+        };
+        crate::gateway::backend::send_mesh_command(&region_config_id, &cmd)
+            .await
+            .map_err(|e| e.status())?;
+
+        relay_mesh::append_event(
+            &tenant_id,
+            &relay_id,
+            &relay_mesh::Event {
+                time: Utc::now(),
+                kind: relay_mesh::EventKind::Command,
+                border_gateway_id: heartbeat.border_gateway_id,
+                typ: command_type,
+                payload: req.payload.clone(),
+                hop_count: 0,
+            },
+        )
+        .await
+        .map_err(|e| e.status())?;
+
+        let mut resp = Response::new(());
+        resp.metadata_mut()
+            .insert("x-log-tenant_id", req.tenant_id.parse().unwrap());
+        resp.metadata_mut()
+            .insert("x-log-relay_id", req.relay_id.parse().unwrap());
+
+        Ok(resp)
+    }
+
+    async fn list_relay_gateway_events(
+        &self,
+        request: Request<api::ListRelayGatewayEventsRequest>,
+    ) -> Result<Response<api::ListRelayGatewayEventsResponse>, Status> {
+        let req = request.get_ref();
+        let tenant_id = Uuid::from_str(&req.tenant_id).map_err(|e| e.status())?;
+        let relay_id = RelayId::from_str(&req.relay_id).map_err(|e| e.status())?;
+
+        self.validator
+            .validate(
+                request.extensions(),
+                validator::ValidateGatewaysAccess::new(validator::Flag::List, tenant_id),
+            )
+            .await?;
+
+        let _ = gateway::get_relay_gateway(tenant_id, relay_id)
+            .await
+            .map_err(|e| e.status())?;
+
+        let limit = if req.limit == 0 {
+            relay_mesh::MESH_EVENTS_MAX
+        } else {
+            req.limit as usize
+        };
+        let events = relay_mesh::list_events(&tenant_id, &relay_id, limit)
+            .await
+            .map_err(|e| e.status())?;
+
+        let mut resp = Response::new(api::ListRelayGatewayEventsResponse {
+            result: events
+                .iter()
+                .map(|e| api::RelayGatewayEvent {
+                    time: Some(helpers::datetime_to_prost_timestamp(&e.time)),
+                    kind: match e.kind {
+                        relay_mesh::EventKind::Heartbeat => api::RelayGatewayEventKind::Heartbeat,
+                        relay_mesh::EventKind::Proprietary => {
+                            api::RelayGatewayEventKind::Proprietary
+                        }
+                        relay_mesh::EventKind::Command => api::RelayGatewayEventKind::Command,
+                    }
+                    .into(),
+                    border_gateway_id: e.border_gateway_id.to_string(),
+                    r#type: e.typ.into(),
+                    payload: e.payload.clone(),
+                    hop_count: e.hop_count,
+                })
+                .collect(),
+        });
         resp.metadata_mut()
             .insert("x-log-tenant_id", req.tenant_id.parse().unwrap());
         resp.metadata_mut()
@@ -1271,6 +1498,7 @@ pub mod test {
             lease_until: now,
             kind: "uplink".into(),
             rx_key: None,
+            attempts: 0,
         };
         assert!(
             crate::storage::mioty::accept_event_with_lease(
@@ -1556,6 +1784,45 @@ pub mod test {
                 ..Default::default()
             }),
             get_resp.get_ref().gateway
+        );
+
+        // update without downlink_priority keeps the stored one
+        let up_req = api::UpdateGatewayRequest {
+            gateway: Some(api::Gateway {
+                gateway_id: "0102030405060708".into(),
+                tenant_id: t.id.to_string(),
+                name: "updated-gw".into(),
+                location: Some(common::Location {
+                    latitude: 2.1,
+                    longitude: 2.2,
+                    altitude: 2.0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        };
+        let mut up_req = Request::new(up_req);
+        up_req
+            .extensions_mut()
+            .insert(AuthID::User(Into::<uuid::Uuid>::into(u.id)));
+        let _ = service.update(up_req).await.unwrap();
+
+        let get_req = api::GetGatewayRequest {
+            gateway_id: "0102030405060708".into(),
+        };
+        let mut get_req = Request::new(get_req);
+        get_req
+            .extensions_mut()
+            .insert(AuthID::User(Into::<uuid::Uuid>::into(u.id)));
+        let get_resp = service.get(get_req).await.unwrap();
+        assert_eq!(
+            11,
+            get_resp
+                .get_ref()
+                .gateway
+                .as_ref()
+                .unwrap()
+                .downlink_priority
         );
 
         // list
@@ -1924,5 +2191,205 @@ pub mod test {
             .insert(AuthID::User(u.id.into()));
         let del_relay_resp = service.delete_relay_gateway(del_relay_req).await;
         assert!(del_relay_resp.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_relay_gateway_mesh() {
+        let _guard = test::prepare().await;
+        crate::gateway::backend::set_backend(
+            "eu868",
+            Box::new(crate::gateway::backend::mock::Backend {}),
+        )
+        .await;
+        crate::gateway::backend::mock::reset().await;
+
+        let u = user::create(user::User {
+            is_admin: true,
+            is_active: true,
+            email: "admin@admin".into(),
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let t = tenant::create(tenant::Tenant {
+            name: "test-tenant".into(),
+            can_have_gateways: true,
+            max_gateway_count: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let tenant_id: Uuid = t.id.into();
+        let border_id = EUI64::from_be_bytes([1, 2, 3, 4, 5, 6, 7, 8]);
+        gateway::create(gateway::Gateway {
+            gateway_id: border_id,
+            tenant_id: t.id,
+            name: "border".into(),
+            properties: fields::KeyValue::new(HashMap::from([(
+                "region_config_id".to_string(),
+                "eu868".to_string(),
+            )])),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let relay_id = RelayId::from_be_bytes([1, 2, 3, 4]);
+        gateway::create_relay_gateway(gateway::RelayGateway {
+            tenant_id: t.id,
+            relay_id,
+            name: "relay".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let service = Gateway::new(RequestValidator::new());
+        let uid: Uuid = u.id.into();
+        fn with_auth<T>(msg: T, uid: Uuid) -> Request<T> {
+            let mut r = Request::new(msg);
+            r.extensions_mut().insert(AuthID::User(uid));
+            r
+        }
+        let cmd = |command_type: u32, payload: Vec<u8>| {
+            with_auth(
+                api::SendRelayGatewayCommandRequest {
+                    tenant_id: t.id.to_string(),
+                    relay_id: relay_id.to_string(),
+                    command_type,
+                    payload,
+                },
+                uid,
+            )
+        };
+
+        // No heartbeat yet: the Border Gateway is unknown.
+        let err = service
+            .send_relay_gateway_command(cmd(130, vec![1]))
+            .await
+            .unwrap_err();
+        assert_eq!(tonic::Code::FailedPrecondition, err.code());
+        let get = service
+            .get_relay_gateway(with_auth(
+                api::GetRelayGatewayRequest {
+                    tenant_id: t.id.to_string(),
+                    relay_id: relay_id.to_string(),
+                },
+                uid,
+            ))
+            .await
+            .unwrap();
+        assert!(get.get_ref().mesh_state.is_none());
+
+        relay_mesh::save_heartbeat(
+            &tenant_id,
+            &relay_id,
+            &relay_mesh::Heartbeat {
+                border_gateway_id: border_id,
+                time: Utc::now(),
+                relay_path: vec![relay_mesh::Hop {
+                    relay_id: RelayId::from_be_bytes([5, 6, 7, 8]),
+                    rssi: -101,
+                    snr: 4,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        // Mesh state is returned.
+        let get = service
+            .get_relay_gateway(with_auth(
+                api::GetRelayGatewayRequest {
+                    tenant_id: t.id.to_string(),
+                    relay_id: relay_id.to_string(),
+                },
+                uid,
+            ))
+            .await
+            .unwrap();
+        let state = get.get_ref().mesh_state.clone().unwrap();
+        assert_eq!("0102030405060708", state.border_gateway_id);
+        assert_eq!(
+            vec![api::RelayGatewayMeshHop {
+                relay_id: "05060708".into(),
+                rssi: -101,
+                snr: 4,
+            }],
+            state.relay_path
+        );
+
+        // Invalid command type and payload size.
+        for (typ, len) in [(127, 1), (256, 1), (130, 256)] {
+            let err = service
+                .send_relay_gateway_command(cmd(typ, vec![0; len]))
+                .await
+                .unwrap_err();
+            assert_eq!(tonic::Code::InvalidArgument, err.code(), "{typ} {len}");
+        }
+        assert!(
+            crate::gateway::backend::mock::get_mesh_commands()
+                .await
+                .is_empty()
+        );
+
+        // Valid command goes to the Border Gateway.
+        service
+            .send_relay_gateway_command(cmd(130, vec![1, 2, 3]))
+            .await
+            .unwrap();
+        assert_eq!(
+            vec![chirpstack_api::gw::MeshCommand {
+                gateway_id: "0102030405060708".into(),
+                relay_id: "01020304".into(),
+                commands: vec![chirpstack_api::gw::MeshCommandItem {
+                    command: Some(chirpstack_api::gw::mesh_command_item::Command::Proprietary(
+                        chirpstack_api::gw::MeshCommandProprietary {
+                            command_type: 130,
+                            payload: vec![1, 2, 3],
+                        }
+                    )),
+                }],
+            }],
+            crate::gateway::backend::mock::get_mesh_commands().await
+        );
+
+        // Events: the command (newest) and the heartbeat.
+        let events = service
+            .list_relay_gateway_events(with_auth(
+                api::ListRelayGatewayEventsRequest {
+                    tenant_id: t.id.to_string(),
+                    relay_id: relay_id.to_string(),
+                    limit: 0,
+                },
+                uid,
+            ))
+            .await
+            .unwrap();
+        let events = &events.get_ref().result;
+        assert_eq!(2, events.len());
+        assert_eq!(api::RelayGatewayEventKind::Command as i32, events[0].kind);
+        assert_eq!(130, events[0].r#type);
+        assert_eq!(vec![1, 2, 3], events[0].payload);
+        assert_eq!(api::RelayGatewayEventKind::Heartbeat as i32, events[1].kind);
+        assert_eq!(2, events[1].hop_count);
+
+        // Deleting the Relay Gateway removes its mesh state.
+        service
+            .delete_relay_gateway(with_auth(
+                api::DeleteRelayGatewayRequest {
+                    tenant_id: t.id.to_string(),
+                    relay_id: relay_id.to_string(),
+                },
+                uid,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            relay_mesh::get_heartbeat(&tenant_id, &relay_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

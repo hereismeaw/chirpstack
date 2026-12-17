@@ -129,15 +129,13 @@ impl PassiveRoamingDownlink {
             match class_mode.as_ref() {
                 "A" => {
                     // RX1
-                    if self.dl_meta_data.dl_freq_1.is_some()
-                        && self.dl_meta_data.data_rate_1.is_some()
-                        && self.dl_meta_data.rx_delay_1.is_some()
-                    {
-                        let dl_freq_1 = self.dl_meta_data.dl_freq_1.unwrap();
+                    if let (Some(dl_freq_1), Some(data_rate_1), Some(rx_delay_1)) = (
+                        self.dl_meta_data.dl_freq_1,
+                        self.dl_meta_data.data_rate_1,
+                        self.dl_meta_data.rx_delay_1,
+                    ) {
                         let dl_freq_1 = (dl_freq_1 * 1_000_000.0) as u32;
-                        let data_rate_1 = self.dl_meta_data.data_rate_1.unwrap();
                         let data_rate_1 = self.region_conf.get_data_rate(false, data_rate_1)?;
-                        let rx_delay_1 = self.dl_meta_data.rx_delay_1.unwrap();
 
                         let mut tx_info = gw::DownlinkTxInfo {
                             board: gw_down.board,
@@ -171,15 +169,13 @@ impl PassiveRoamingDownlink {
                     }
 
                     // RX2
-                    if self.dl_meta_data.dl_freq_2.is_some()
-                        && self.dl_meta_data.data_rate_2.is_some()
-                        && self.dl_meta_data.rx_delay_1.is_some()
-                    {
-                        let dl_freq_2 = self.dl_meta_data.dl_freq_2.unwrap();
+                    if let (Some(dl_freq_2), Some(data_rate_2), Some(rx_delay_1)) = (
+                        self.dl_meta_data.dl_freq_2,
+                        self.dl_meta_data.data_rate_2,
+                        self.dl_meta_data.rx_delay_1,
+                    ) {
                         let dl_freq_2 = (dl_freq_2 * 1_000_000.0) as u32;
-                        let data_rate_2 = self.dl_meta_data.data_rate_2.unwrap();
                         let data_rate_2 = self.region_conf.get_data_rate(false, data_rate_2)?;
-                        let rx_delay_1 = self.dl_meta_data.rx_delay_1.unwrap();
 
                         let mut tx_info = gw::DownlinkTxInfo {
                             board: gw_down.board,

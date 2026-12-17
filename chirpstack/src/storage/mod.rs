@@ -49,9 +49,11 @@ pub mod fields;
 pub mod fuota;
 pub mod gateway;
 pub mod helpers;
+pub mod join_accept_cache;
 pub mod mac_command;
 pub mod metrics;
 pub mod mioty;
+pub mod mioty_key;
 pub mod mioty_rf;
 pub mod mioty_session;
 pub mod multicast;
@@ -59,6 +61,7 @@ pub mod passive_roaming;
 #[cfg(feature = "postgres")]
 mod postgres;
 pub mod relay;
+pub mod relay_mesh;
 pub mod schema;
 #[cfg(feature = "postgres")]
 mod schema_postgres;
@@ -337,6 +340,18 @@ pub async fn reset_db() -> Result<()> {
         AsyncConnectionWrapper::from(c);
 
     tokio::task::spawn_blocking(move || -> Result<()> {
+        use diesel::RunQueryDsl;
+
+        // The key-encryption down migration restores the 16-byte key checks and
+        // rejects the revert while sealed keys (49 bytes) are still stored.
+        // Tests share one database, so discard those rows first. A production
+        // revert still stops until the ciphertext is gone.
+        diesel::sql_query(
+            "DELETE FROM mioty_device WHERE length(network_key) <> 16 OR length(session_key) <> 16 OR length(application_key) NOT IN (0, 16)",
+        )
+        .execute(&mut c_wrapped)
+        .map_err(|e| anyhow!("During sealed-key cleanup: {}", e))?;
+
         c_wrapped
             .revert_all_migrations(MIGRATIONS)
             .map_err(|e| anyhow!("During revert: {}", e))?;

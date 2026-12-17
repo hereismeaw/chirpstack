@@ -247,4 +247,106 @@ mod tests {
         assert!(bytes(&value, "text", None).is_err());
         assert_eq!(bytes(&value, "short", Some(2)).unwrap(), vec![1, 2]);
     }
+
+    // Seeded fuzzing of the frame parser (reproducible, no nightly toolchain needed):
+    // random payloads, and bit flips / truncations / splices of valid JSON and
+    // MessagePack frames must return Ok or Err and never panic; valid frames must
+    // round-trip; and the field helpers must not panic on whatever was decoded.
+    #[tokio::test]
+    async fn fuzz_frames_never_panic() {
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+        let mut rng = StdRng::seed_from_u64(0x4d494f5459);
+        let fields = [
+            "command",
+            "opId",
+            "epEui",
+            "bsEui",
+            "packetCnt",
+            "userData",
+            "dlOpen",
+        ];
+
+        let check_fields = |v: &Value| {
+            for f in fields {
+                let _ = uint(v, f);
+                let _ = int(v, f);
+                let _ = boolean(v, f);
+                let _ = bytes(v, f, None);
+                let _ = bytes(v, f, Some(16));
+            }
+        };
+
+        let mut seeds = Vec::new();
+        for encoding in [Encoding::Json, Encoding::MessagePack] {
+            for value in [
+                json!({"command":"ping","opId":1}),
+                json!({"command":"ulData","opId":7,"epEui":u64::MAX,"packetCnt":12,
+                       "userData":[1,2,3,255],"dlOpen":true,"rssi":-101.5,"snr":3.25,
+                       "nested":{"a":[1,{"b":null}]}}),
+                json!({"command":"con","opId":0,"bsEui":1,"snBsUuid":vec![0u8; 16],"bidi":false,
+                       "vendor":"V\u{e9}ndor","neg":i64::MIN}),
+            ] {
+                let mut buf = Vec::new();
+                write(&mut buf, &value, encoding).await.unwrap();
+                let (decoded, detected) = read(&mut buf.as_slice(), 4096).await.unwrap();
+                assert_eq!(value, decoded);
+                assert_eq!(encoding, detected);
+                seeds.push(buf);
+            }
+        }
+
+        for i in 0..20_000u32 {
+            let input: Vec<u8> = match i % 4 {
+                // Random payload behind a valid header.
+                0 => {
+                    let len = rng.random_range(1..64usize);
+                    let mut p: Vec<u8> = (0..len).map(|_| rng.random()).collect();
+                    if rng.random_bool(0.5) {
+                        // Bias towards the JSON / MessagePack map markers.
+                        p[0] = if rng.random_bool(0.5) {
+                            b'{'
+                        } else {
+                            0x80 | (p[0] & 0x0f)
+                        };
+                    }
+                    frame(&p)
+                }
+                // Bit flips in a valid frame (header included).
+                1 => {
+                    let mut f = seeds[rng.random_range(0..seeds.len())].clone();
+                    for _ in 0..rng.random_range(1..4) {
+                        let pos = rng.random_range(0..f.len());
+                        f[pos] ^= 1 << rng.random_range(0..8);
+                    }
+                    f
+                }
+                // Truncated valid frame.
+                2 => {
+                    let f = &seeds[rng.random_range(0..seeds.len())];
+                    f[..rng.random_range(0..f.len())].to_vec()
+                }
+                // Payload of one frame spliced with random bytes, re-framed.
+                _ => {
+                    let f = &seeds[rng.random_range(0..seeds.len())];
+                    let mut p = f[12..].to_vec();
+                    let at = rng.random_range(0..p.len());
+                    let extra: Vec<u8> =
+                        (0..rng.random_range(1..8)).map(|_| rng.random()).collect();
+                    p.splice(at..at, extra);
+                    frame(&p)
+                }
+            };
+
+            if let Ok((value, encoding)) = read(&mut input.as_slice(), 4096).await {
+                assert!(value.is_object());
+                check_fields(&value);
+                // Whatever was accepted must be writable and read back identically.
+                let mut out = Vec::new();
+                write(&mut out, &value, encoding).await.unwrap();
+                let (again, _) = read(&mut out.as_slice(), 1 << 20).await.unwrap();
+                assert_eq!(value, again, "case {i}: {input:02x?}");
+            }
+        }
+    }
 }

@@ -262,7 +262,7 @@ impl DevAddr {
         let out = temp.to_be_bytes();
 
         let mut blen: usize = (nwkid_bits / 8) as usize;
-        if nwkid_bits % 8 != 0 {
+        if !nwkid_bits.is_multiple_of(8) {
             blen += 1;
         }
 
@@ -300,6 +300,35 @@ impl Serialize for DevAddr {
         S: Serializer,
     {
         serializer.serialize_str(&self.to_string())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for DevAddr {
+    fn deserialize<D>(deserialize: D) -> Result<DevAddr, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize.deserialize_str(DevAddrVisitor)
+    }
+}
+
+#[cfg(feature = "serde")]
+struct DevAddrVisitor;
+
+#[cfg(feature = "serde")]
+impl Visitor<'_> for DevAddrVisitor {
+    type Value = DevAddr;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("A DevAddr in the format 01020304 is expected")
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        DevAddr::from_str(value).map_err(|e| E::custom(format!("{}", e)))
     }
 }
 
@@ -348,6 +377,16 @@ impl serialize::ToSql<Binary, Sqlite> for DevAddr {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_devaddr_serde_roundtrip() {
+        let d = DevAddr::from_be_bytes([0x01, 0x02, 0x03, 0x04]);
+        let json = serde_json::to_string(&d).unwrap();
+        assert_eq!("\"01020304\"", json);
+        assert_eq!(d, serde_json::from_str::<DevAddr>(&json).unwrap());
+        assert!(serde_json::from_str::<DevAddr>("\"0102\"").is_err());
+    }
     use super::*;
 
     struct Test {

@@ -13,6 +13,7 @@ pub async fn run() -> Result<()> {
         docs = "https://www.chirpstack.io/",
         "Starting ChirpStack LoRaWAN Network Server"
     );
+    crate::helpers::cpu::log_features();
 
     storage::setup().await?;
     region::setup()?;

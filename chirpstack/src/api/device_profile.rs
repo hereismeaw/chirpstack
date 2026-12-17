@@ -458,9 +458,7 @@ impl DeviceProfileService for DeviceProfile {
 
         // A device-profile that LoRaWAN devices rely on for their MAC
         // configuration cannot be turned into a mioty device-profile.
-        let existing = device_profile::get(&dp_id.into())
-            .await
-            .map_err(|e| e.status())?;
+        let existing = device_profile::get(&dp_id).await.map_err(|e| e.status())?;
         if existing.protocol == 0 && req_dp.protocol != 0 {
             let lorawan_devices =
                 crate::storage::device::get_count(&crate::storage::device::Filters {
@@ -1613,7 +1611,7 @@ pub mod test {
             .unwrap();
         let lorawan_id = create_resp.get_ref().id.clone();
         let lorawan_uuid = Uuid::from_str(&lorawan_id).unwrap();
-        let stored = device_profile::get(&lorawan_uuid.into()).await.unwrap();
+        let stored = device_profile::get(&lorawan_uuid).await.unwrap();
         assert_eq!(0, stored.protocol);
 
         // A profile used by a LoRaWAN device cannot become a mioty profile.
@@ -1649,10 +1647,7 @@ pub mod test {
         assert_eq!(tonic::Code::FailedPrecondition, err.code());
         assert_eq!(
             0,
-            device_profile::get(&lorawan_uuid.into())
-                .await
-                .unwrap()
-                .protocol
+            device_profile::get(&lorawan_uuid).await.unwrap().protocol
         );
 
         // Once no LoRaWAN device uses it, the change is accepted.
@@ -1663,10 +1658,7 @@ pub mod test {
             .unwrap();
         assert_eq!(
             1,
-            device_profile::get(&lorawan_uuid.into())
-                .await
-                .unwrap()
-                .protocol
+            device_profile::get(&lorawan_uuid).await.unwrap().protocol
         );
     }
 

@@ -298,7 +298,7 @@ pub async fn create_with_mioty(
             .map_err(|e| Error::from_diesel(e, d.dev_eui.to_string()))?;
         if let Some(endpoint) = endpoint {
             diesel::insert_into(super::schema::mioty_device::table)
-                .values(&endpoint)
+                .values(&endpoint.to_row()?)
                 .execute(c)
                 .await?;
         }

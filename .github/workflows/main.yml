@@ -56,6 +56,9 @@ jobs:
         name: Start dependency services
         run: docker compose up -d
       -
+        name: Install dev dependencies
+        run: nix-shell --command "make dev-dependencies"
+      -
         name: Build UI
         run: nix-shell --command "make build-ui"
       -
@@ -106,11 +109,11 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-dist-${{ hashFiles('**/Cargo.lock') }}
       -
-        name: Build UI
-        run: nix-shell --command "make build-ui"
-      -
         name: Install dev dependencies
         run: nix-shell --command "make dev-dependencies"
+      -
+        name: Build UI
+        run: nix-shell --command "make build-ui"
       -
         name: Build distributables
         run: nix-shell --command "make dist"

@@ -152,7 +152,8 @@ async fn test_fns() {
                     recv_time,
                     rf_region: "EU868".to_string(),
                     gw_cnt: Some(1),
-                    gw_info: roaming::rx_info_to_gw_info("EU868", &[rx_info.clone()]).unwrap(),
+                    gw_info: roaming::rx_info_to_gw_info("EU868", std::slice::from_ref(&rx_info))
+                        .unwrap(),
                     ..Default::default()
                 },
             });
@@ -393,7 +394,6 @@ async fn test_sns() {
                     result_code: backend::ResultCode::Success,
                     ..Default::default()
                 },
-                ..Default::default()
             },
             phy_payload: vec![
                 32, 62, 206, 177, 148, 31, 33, 193, 200, 4, 185, 248, 156, 108, 64, 97, 1
@@ -577,9 +577,7 @@ async fn test_sns_roaming_not_allowed() {
                 result: backend::ResultPayload {
                     result_code: backend::ResultCode::DevRoamingDisallowed,
                     description: "Roaming is not allowed for the device".into(),
-                    ..Default::default()
                 },
-                ..Default::default()
             },
             ..Default::default()
         },

@@ -19,7 +19,7 @@ function EditRelayGateway(props: IProps) {
     req.setRelayGateway(obj);
 
     GatewayStore.updateRelayGateway(req, () => {
-      navigate(`/tenants/${obj.getTenantId()}/gateways/mesh/relays`);
+      void navigate(`/tenants/${obj.getTenantId()}/gateways/mesh/relays`);
     });
   };
 

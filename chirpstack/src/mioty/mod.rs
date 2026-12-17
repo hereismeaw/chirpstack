@@ -10,6 +10,7 @@ use lrwn::EUI64;
 
 mod crypto;
 mod events;
+pub mod keyring;
 pub(crate) mod metrics;
 pub mod rf;
 mod server;
@@ -19,6 +20,7 @@ mod wire;
 pub async fn setup() -> anyhow::Result<()> {
     let conf = config::get();
     if conf.mioty.enabled {
+        keyring::setup(&conf.mioty).await?;
         server::start(&conf.mioty).await?;
         events::start_outbox();
     }
@@ -95,6 +97,57 @@ pub async fn service_center_status(
                 }
             })
             .collect(),
+    })
+}
+
+fn key_error(e: anyhow::Error) -> Status {
+    Status::failed_precondition(format!("{e:#}"))
+}
+
+/// Encryption at rest of the End Point keys (global administrators).
+pub async fn key_status() -> Result<api::GetMiotyKeyStatusResponse, Status> {
+    let status = keyring::status().await.map_err(key_error)?;
+    let inventory = mioty::key_inventory(status.active_data_key_id)
+        .await
+        .map_err(|e| e.status())?;
+    Ok(api::GetMiotyKeyStatusResponse {
+        enabled: status.enabled,
+        master_key_file: status.master_key_file,
+        master_key_fingerprint: status.master_key_fingerprint,
+        active_data_key_id: status.active_data_key_id as u32,
+        active_data_key_created_at: status
+            .active_data_key_created_at
+            .as_ref()
+            .map(datetime_to_prost_timestamp),
+        data_key_count: status.data_key_count as u32,
+        end_point_count: inventory.end_points as u32,
+        unencrypted_end_point_count: inventory.unencrypted as u32,
+        previous_data_key_end_point_count: inventory.previous_data_key as u32,
+    })
+}
+
+pub async fn rotate_master_key() -> Result<api::RotateMiotyMasterKeyResponse, Status> {
+    let (master_key_fingerprint, backup_file) =
+        keyring::rotate_master().await.map_err(key_error)?;
+    Ok(api::RotateMiotyMasterKeyResponse {
+        master_key_fingerprint,
+        backup_file,
+    })
+}
+
+pub fn export_master_key() -> Result<api::ExportMiotyMasterKeyResponse, Status> {
+    let (key, master_key_fingerprint) = keyring::export_master().map_err(key_error)?;
+    Ok(api::ExportMiotyMasterKeyResponse {
+        master_key: key.to_string(),
+        master_key_fingerprint,
+    })
+}
+
+pub async fn rotate_data_key() -> Result<api::RotateMiotyDataKeyResponse, Status> {
+    let (id, count) = keyring::rotate_data_key().await.map_err(key_error)?;
+    Ok(api::RotateMiotyDataKeyResponse {
+        data_key_id: id as u32,
+        end_point_count: count as u32,
     })
 }
 

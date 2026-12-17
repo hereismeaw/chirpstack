@@ -6,6 +6,7 @@
   version.workspace = true
   authors.workspace = true
   edition.workspace = true
+  rust-version.workspace = true
   repository.workspace = true
 
   [package.metadata.docs.rs]
@@ -27,6 +28,8 @@
   # Database
   diesel = { workspace = true, optional = true }
 
+[dev-dependencies]
+  serde_json.workspace = true
 
 [features]
   default = []

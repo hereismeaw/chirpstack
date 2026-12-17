@@ -41,6 +41,18 @@ pub fn run() {
   max_connections={{ mioty.max_connections }}
   idle_timeout_secs={{ mioty.idle_timeout_secs }}
 
+  # Master key file (hex, 32 bytes) used to encrypt the End Point keys stored
+  # in the database. When empty, keys are stored unencrypted.
+  #
+  # When the file does not exist and the database holds no encrypted keys,
+  # a new master key is generated (mode 0600). BACK UP THIS FILE: without it
+  # the stored End Point keys cannot be recovered. With several server
+  # instances, every instance must use the same file.
+  #
+  # The master key can be rotated and exported (backup) by a global
+  # administrator in the web-interface (mioty Key Management).
+  master_key_file="{{ mioty.master_key_file }}"
+
 
 # PostgreSQL configuration.
 #
@@ -769,6 +781,15 @@ pub fn run() {
     # When set, ChirpStack will redirect to this URL instead
     # of redirecting to the login page.
     logout_url="{{ user_authentication.openid_connect.logout_url }}"
+
+    # Back-Channel Logout.
+    #
+    # If set to true, ChirpStack accepts OpenID Connect Back-Channel Logout
+    # requests from the provider. This must be registered at the provider as the
+    # backchannel_logout_uri with the '/auth/oidc/logout' path, e.g.
+    # https://example.com/auth/oidc/logout. Only logins made after enabling this
+    # option can be logged out.
+    backchannel_logout_enabled={{ user_authentication.openid_connect.backchannel_logout_enabled }}
 
     # Login redirect.
     #

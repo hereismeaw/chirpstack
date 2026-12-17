@@ -47,7 +47,7 @@ pub async fn get_algorithms() -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
 
     let algos = ADR_ALGORITHMS.read().await;
-    for (_, v) in algos.iter() {
+    for v in algos.values() {
         out.insert(v.get_id(), v.get_name());
     }
 

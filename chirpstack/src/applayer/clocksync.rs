@@ -289,7 +289,7 @@ mod test {
             handle_uplink(
                 &d,
                 &dp,
-                &[tst.rx_info.clone()],
+                std::slice::from_ref(&tst.rx_info),
                 dp.app_layer_params.ts003_f_port,
                 &pl.to_vec().unwrap(),
             )
@@ -438,7 +438,7 @@ mod test {
             handle_uplink(
                 &d,
                 &dp,
-                &[tst.rx_info.clone()],
+                std::slice::from_ref(&tst.rx_info),
                 dp.app_layer_params.ts003_f_port,
                 &pl.to_vec().unwrap(),
             )

@@ -79,7 +79,7 @@ static EVENT_DELIVERY: LazyLock<Family<DeliveryLabels, Counter>> = LazyLock::new
     crate::monitoring::prometheus::register(
         "mioty_event_delivery",
         "Outbox delivery attempts of native mioty events to the integrations, by event kind \
-         and result (delivered or failed; failed events are retained and retried)",
+         and result (delivered, failed and retried, or dead and dropped)",
         value.clone(),
     );
     value
@@ -152,11 +152,23 @@ impl Drop for ActiveSession {
     }
 }
 
-pub fn event_delivery(kind: &str, delivered: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Delivered,
+    Failed,
+    Dead,
+}
+
+pub fn event_delivery(kind: &str, result: Delivery) {
+    let result = match result {
+        Delivery::Delivered => "delivered",
+        Delivery::Failed => "failed",
+        Delivery::Dead => "dead",
+    };
     EVENT_DELIVERY
         .get_or_create(&DeliveryLabels {
             kind: kind.to_string(),
-            result: if delivered { "delivered" } else { "failed" },
+            result,
         })
         .inc();
 }
@@ -191,7 +203,7 @@ mod tests {
         );
         first.end(SessionEnd::Error);
         drop(second); // A session dropped without end() still leaves the gauge.
-        event_delivery("txack", false);
+        event_delivery("txack", Delivery::Failed);
         let after = exported();
         assert_eq!(
             value(&after, "mioty_bssci_active_sessions "),

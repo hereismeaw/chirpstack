@@ -84,19 +84,20 @@ impl Data {
         self.downlink_frame
             .gateway_id
             .clone_from(&rx_info.gateway_id);
-        if self.dl_meta_data.dl_freq_1.is_some()
-            && self.dl_meta_data.data_rate_1.is_some()
-            && self.dl_meta_data.rx_delay_1.is_some()
-        {
+        if let (Some(dl_freq_1), Some(data_rate_1), Some(rx_delay_1)) = (
+            self.dl_meta_data.dl_freq_1,
+            self.dl_meta_data.data_rate_1,
+            self.dl_meta_data.rx_delay_1,
+        ) {
             let mut tx_info = gw::DownlinkTxInfo {
-                frequency: (self.dl_meta_data.dl_freq_1.unwrap() * 1_000_000.0) as u32,
+                frequency: (dl_freq_1 * 1_000_000.0) as u32,
                 board: rx_info.board,
                 antenna: rx_info.antenna,
                 context: rx_info.context.clone(),
                 timing: Some(gw::Timing {
                     parameters: Some(gw::timing::Parameters::Delay(gw::DelayTimingInfo {
                         delay: Some(pbjson_types::Duration {
-                            seconds: self.dl_meta_data.rx_delay_1.unwrap() as i64,
+                            seconds: rx_delay_1 as i64,
                             nanos: 0,
                         }),
                     })),
@@ -106,8 +107,7 @@ impl Data {
 
             tx_info.power = region_conf.get_downlink_tx_power_eirp(tx_info.frequency) as i32;
 
-            let rx1_dr =
-                region_conf.get_data_rate(false, self.dl_meta_data.data_rate_1.unwrap())?;
+            let rx1_dr = region_conf.get_data_rate(false, data_rate_1)?;
             helpers::set_tx_info_data_rate(&mut tx_info, &rx1_dr)?;
 
             self.downlink_frame.items.push(gw::DownlinkFrameItem {
@@ -117,19 +117,20 @@ impl Data {
             });
         }
 
-        if self.dl_meta_data.dl_freq_2.is_some()
-            && self.dl_meta_data.data_rate_2.is_some()
-            && self.dl_meta_data.rx_delay_1.is_some()
-        {
+        if let (Some(dl_freq_2), Some(data_rate_2), Some(rx_delay_1)) = (
+            self.dl_meta_data.dl_freq_2,
+            self.dl_meta_data.data_rate_2,
+            self.dl_meta_data.rx_delay_1,
+        ) {
             let mut tx_info = gw::DownlinkTxInfo {
-                frequency: (self.dl_meta_data.dl_freq_2.unwrap() * 1_000_000.0) as u32,
+                frequency: (dl_freq_2 * 1_000_000.0) as u32,
                 board: rx_info.board,
                 antenna: rx_info.antenna,
                 context: rx_info.context,
                 timing: Some(gw::Timing {
                     parameters: Some(gw::timing::Parameters::Delay(gw::DelayTimingInfo {
                         delay: Some(pbjson_types::Duration {
-                            seconds: self.dl_meta_data.rx_delay_1.unwrap() as i64 + 1,
+                            seconds: rx_delay_1 as i64 + 1,
                             nanos: 0,
                         }),
                     })),
@@ -139,8 +140,7 @@ impl Data {
 
             tx_info.power = region_conf.get_downlink_tx_power_eirp(tx_info.frequency) as i32;
 
-            let rx2_dr =
-                region_conf.get_data_rate(false, self.dl_meta_data.data_rate_2.unwrap())?;
+            let rx2_dr = region_conf.get_data_rate(false, data_rate_2)?;
             helpers::set_tx_info_data_rate(&mut tx_info, &rx2_dr)?;
 
             self.downlink_frame.items.push(gw::DownlinkFrameItem {

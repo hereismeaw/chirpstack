@@ -678,15 +678,10 @@ impl Data {
         // No device-queue item to send, no mac-commands to send, no ACK to send
         // in reply to a confirmed-uplink and no requirement to send an empty downlink
         // (e.g. in case of ADRACKReq).
-        if self.device_queue_item.is_none()
+        !(self.device_queue_item.is_none()
             && self.mac_commands.is_empty()
             && !self.must_ack
-            && !self.must_send
-        {
-            return false;
-        }
-
-        true
+            && !self.must_send)
     }
 
     fn _must_respond_to_relay(&self) -> bool {
@@ -2613,11 +2608,7 @@ impl Data {
             ds.rx1_dr_offset as usize,
         )?;
 
-        if dr_rx1 < self.network_conf.rx2_prefer_on_rx1_dr_lt {
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(dr_rx1 < self.network_conf.rx2_prefer_on_rx1_dr_lt)
     }
 
     fn _prefer_rx2_link_budget(&self) -> Result<bool> {

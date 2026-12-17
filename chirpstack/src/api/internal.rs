@@ -457,7 +457,7 @@ impl InternalService for Internal {
     ) -> Result<Response<api::OpenIdConnectLoginResponse>, Status> {
         let req = request.get_ref();
         let conf = config::get();
-        let oidc_user = oidc::get_user(&req.code, &req.state)
+        let (oidc_user, oidc_session) = oidc::get_user(&req.code, &req.state)
             .await
             .map_err(|e| e.status())?;
 
@@ -530,7 +530,9 @@ impl InternalService for Internal {
         u.email_verified = email_verified;
         let u = user::update(u).await.map_err(|e| e.status())?;
 
-        let token = claims::AuthClaim::new_for_user(&u.id)
+        let mut claim = claims::AuthClaim::new_for_user(&u.id);
+        claim.oidc_session = oidc_session;
+        let token = claim
             .encode(self.jwt_secret.as_ref())
             .map_err(|e| e.status())?;
         Ok(Response::new(api::OpenIdConnectLoginResponse { token }))
@@ -629,19 +631,16 @@ impl InternalService for Internal {
             Some(Uuid::from_str(&req.tenant_id).map_err(|e| e.status())?)
         };
 
-        if tenant_id.is_none() {
-            self.validator
-                .validate(request.extensions(), validator::ValidateIsAdmin::new())
-                .await?;
-        } else {
+        if let Some(tenant_id) = tenant_id {
             self.validator
                 .validate(
                     request.extensions(),
-                    validator::ValidateTenantAccess::new(
-                        validator::Flag::Read,
-                        *tenant_id.as_ref().unwrap(),
-                    ),
+                    validator::ValidateTenantAccess::new(validator::Flag::Read, tenant_id),
                 )
+                .await?;
+        } else {
+            self.validator
+                .validate(request.extensions(), validator::ValidateIsAdmin::new())
                 .await?;
         }
 
@@ -685,19 +684,16 @@ impl InternalService for Internal {
             Some(Uuid::from_str(&req.tenant_id).map_err(|e| e.status())?)
         };
 
-        if tenant_id.is_none() {
-            self.validator
-                .validate(request.extensions(), validator::ValidateIsAdmin::new())
-                .await?;
-        } else {
+        if let Some(tenant_id) = tenant_id {
             self.validator
                 .validate(
                     request.extensions(),
-                    validator::ValidateTenantAccess::new(
-                        validator::Flag::Read,
-                        *tenant_id.as_ref().unwrap(),
-                    ),
+                    validator::ValidateTenantAccess::new(validator::Flag::Read, tenant_id),
                 )
+                .await?;
+        } else {
+            self.validator
+                .validate(request.extensions(), validator::ValidateIsAdmin::new())
                 .await?;
         }
 
@@ -1019,5 +1015,89 @@ impl InternalService for Internal {
         Ok(Response::new(api::GetVersionResponse {
             version: env!("CARGO_PKG_VERSION").to_string(),
         }))
+    }
+}
+
+#[cfg(test)]
+pub mod test {
+    use super::*;
+    use crate::api::auth::AuthID;
+    use crate::storage::{tenant, user};
+    use crate::test;
+
+    // Without a tenant_id the summaries cover all tenants: global admins only.
+    #[tokio::test]
+    async fn test_summaries_require_admin_without_tenant() {
+        let _guard = test::prepare().await;
+
+        let admin = user::create(user::User {
+            is_admin: true,
+            is_active: true,
+            email: "admin@summary".into(),
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let regular = user::create(user::User {
+            is_active: true,
+            email: "user@summary".into(),
+            email_verified: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let t = tenant::create(tenant::Tenant {
+            name: "summary-tenant".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        tenant::add_user(
+            tenant::TenantUser {
+                tenant_id: t.id,
+                user_id: regular.id,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+
+        let service = Internal::new(validator::RequestValidator::new(), "secret".into());
+        fn with_auth<T>(msg: T, uid: Uuid) -> Request<T> {
+            let mut r = Request::new(msg);
+            r.extensions_mut().insert(AuthID::User(uid));
+            r
+        }
+
+        for (uid, tenant_id, allowed) in [
+            (regular.id.into(), String::new(), false),
+            (regular.id.into(), t.id.to_string(), true),
+            (admin.id.into(), String::new(), true),
+        ] {
+            let dev = service
+                .get_devices_summary(with_auth(
+                    api::GetDevicesSummaryRequest {
+                        tenant_id: tenant_id.clone(),
+                        device_type: None,
+                    },
+                    uid,
+                ))
+                .await;
+            assert_eq!(allowed, dev.is_ok(), "devices {tenant_id:?} {dev:?}");
+
+            let gw = service
+                .get_gateways_summary(with_auth(
+                    api::GetGatewaysSummaryRequest {
+                        tenant_id: tenant_id.clone(),
+                        gateway_type: None,
+                    },
+                    uid,
+                ))
+                .await;
+            assert_eq!(allowed, gw.is_ok(), "gateways {tenant_id:?} {gw:?}");
+        }
     }
 }

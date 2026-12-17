@@ -6,15 +6,37 @@ use super::{
         application, device, device_queue_item, gateway, mioty_device, mioty_downlink, mioty_event,
     },
 };
+use crate::mioty::keyring::{self, Column};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use lrwn::EUI64;
 
-#[derive(Queryable, Insertable, AsChangeset, Clone, PartialEq)]
+/// Database row. Key columns hold either a sealed value (see
+/// `crate::mioty::keyring`) or, before encryption was enabled, the plain key.
+#[derive(Queryable, Insertable, Clone)]
 #[diesel(table_name = mioty_device)]
-#[diesel(treat_none_as_null = true)]
+pub(crate) struct EndpointRow {
+    dev_eui: EUI64,
+    ep_class: String,
+    short_address: i32,
+    network_key: Vec<u8>,
+    application_key: Vec<u8>,
+    session_key: Vec<u8>,
+    application_crypto: i16,
+    session_context: Vec<u8>,
+    attach_counter: i64,
+    last_packet_counter: i64,
+    last_downlink_counter: i64,
+    pre_attach: bool,
+    attached: bool,
+    radio_flags: i16,
+    serving_gateway: Option<EUI64>,
+}
+
+/// An End Point with plain keys. Secret fields must never be logged.
+#[derive(Clone, PartialEq)]
 pub struct Endpoint {
     pub dev_eui: EUI64,
     pub ep_class: String,
@@ -33,12 +55,101 @@ pub struct Endpoint {
     pub serving_gateway: Option<EUI64>,
 }
 
+impl Endpoint {
+    /// Seal the keys for an insert.
+    pub(crate) fn to_row(&self) -> Result<EndpointRow, Error> {
+        let eui = self.dev_eui;
+        Ok(EndpointRow {
+            dev_eui: eui,
+            ep_class: self.ep_class.clone(),
+            short_address: self.short_address,
+            network_key: keyring::seal(eui, Column::Network, &self.network_key)?,
+            application_key: keyring::seal(eui, Column::Application, &self.application_key)?,
+            session_key: keyring::seal(eui, Column::Session, &self.session_key)?,
+            application_crypto: self.application_crypto,
+            session_context: self.session_context.clone(),
+            attach_counter: self.attach_counter,
+            last_packet_counter: self.last_packet_counter,
+            last_downlink_counter: self.last_downlink_counter,
+            pre_attach: self.pre_attach,
+            attached: self.attached,
+            radio_flags: self.radio_flags,
+            serving_gateway: self.serving_gateway,
+        })
+    }
+}
+
+fn from_row(r: EndpointRow, keys: [Vec<u8>; 3]) -> Endpoint {
+    let [network_key, application_key, session_key] = keys;
+    Endpoint {
+        dev_eui: r.dev_eui,
+        ep_class: r.ep_class,
+        short_address: r.short_address,
+        network_key,
+        application_key,
+        session_key,
+        application_crypto: r.application_crypto,
+        session_context: r.session_context,
+        attach_counter: r.attach_counter,
+        last_packet_counter: r.last_packet_counter,
+        last_downlink_counter: r.last_downlink_counter,
+        pre_attach: r.pre_attach,
+        attached: r.attached,
+        radio_flags: r.radio_flags,
+        serving_gateway: r.serving_gateway,
+    }
+}
+
+async fn open_row(r: EndpointRow) -> Result<Endpoint, Error> {
+    let eui = r.dev_eui;
+    let keys = [
+        keyring::open(eui, Column::Network, &r.network_key).await?,
+        keyring::open(eui, Column::Application, &r.application_key).await?,
+        keyring::open(eui, Column::Session, &r.session_key).await?,
+    ];
+    Ok(from_row(r, keys))
+}
+
+/// For use inside transactions; see `keyring::open_cached`.
+fn open_row_cached(r: EndpointRow) -> Result<Endpoint, Error> {
+    let eui = r.dev_eui;
+    let keys = [
+        keyring::open_cached(eui, Column::Network, &r.network_key)?,
+        keyring::open_cached(eui, Column::Application, &r.application_key)?,
+        keyring::open_cached(eui, Column::Session, &r.session_key)?,
+    ];
+    Ok(from_row(r, keys))
+}
+
 pub async fn get(eui: EUI64) -> Result<Endpoint, Error> {
-    mioty_device::table
+    let row: EndpointRow = mioty_device::table
         .find(eui)
         .first(&mut get_async_db_conn().await?)
         .await
-        .map_err(|err| Error::from_diesel(err, eui.to_string()))
+        .map_err(|err| Error::from_diesel(err, eui.to_string()))?;
+    open_row(row).await
+}
+
+/// Lock the row and check that the session and application keys are those
+/// `ep` was loaded with. False when the row is gone or the keys changed.
+async fn keys_unchanged(conn: &mut super::DbConnection, ep: &Endpoint) -> Result<bool, Error> {
+    let query = mioty_device::table
+        .find(ep.dev_eui)
+        .select((mioty_device::session_key, mioty_device::application_key));
+    #[cfg(feature = "postgres")]
+    let query = query.for_update();
+    let Some((session_key, application_key)): Option<(Vec<u8>, Vec<u8>)> =
+        query.first(conn).await.optional()?
+    else {
+        return Ok(false);
+    };
+    // Compare plain keys: sealed values differ after a data key rotation.
+    let eui = ep.dev_eui;
+    Ok(
+        keyring::open_cached(eui, Column::Session, &session_key)? == ep.session_key
+            && keyring::open_cached(eui, Column::Application, &application_key)?
+                == ep.application_key,
+    )
 }
 
 pub async fn update(
@@ -52,7 +163,9 @@ pub async fn update(
         let query = mioty_device::table.find(ep.dev_eui);
         #[cfg(feature = "postgres")]
         let query = query.for_update();
-        let current: Endpoint = query.first(conn).await?;
+        let current_row: EndpointRow = query.first(conn).await?;
+        let stored_session_key = current_row.session_key.clone();
+        let current = open_row_cached(current_row)?;
         let mut ep = ep.clone();
         if preserve_network_key {
             ep.network_key.clone_from(&current.network_key);
@@ -79,13 +192,21 @@ pub async fn update(
         let reset = ep.network_key != current.network_key
             || ep.pre_attach != current.pre_attach
             || ep.ep_class != current.ep_class;
+        let eui = ep.dev_eui;
+        let network_key = keyring::seal(eui, Column::Network, &ep.network_key)?;
+        let application_key = keyring::seal(eui, Column::Application, &ep.application_key)?;
+        let session_key = if reset {
+            keyring::seal(eui, Column::Session, &ep.network_key)?
+        } else {
+            stored_session_key
+        };
         // Configuration changes never write a stale copy of runtime counters.
         diesel::update(mioty_device::table.find(ep.dev_eui))
             .set((
                 mioty_device::ep_class.eq(&ep.ep_class),
                 mioty_device::short_address.eq(ep.short_address),
-                mioty_device::network_key.eq(&ep.network_key),
-                mioty_device::application_key.eq(&ep.application_key),
+                mioty_device::network_key.eq(&network_key),
+                mioty_device::application_key.eq(&application_key),
                 mioty_device::application_crypto.eq(ep.application_crypto),
                 mioty_device::pre_attach.eq(ep.pre_attach),
                 mioty_device::radio_flags.eq(ep.radio_flags),
@@ -94,11 +215,7 @@ pub async fn update(
                 } else {
                     current.attached
                 }),
-                mioty_device::session_key.eq(if reset {
-                    &ep.network_key
-                } else {
-                    &current.session_key
-                }),
+                mioty_device::session_key.eq(&session_key),
                 mioty_device::session_context.eq(if reset {
                     &[][..]
                 } else {
@@ -147,14 +264,15 @@ pub async fn reserve_downlink_with_lease(
             tracing::debug!(%gateway_id, "MIOTY downlink reservation blocked by RF policy");
             return Ok(None);
         }
+        if !keys_unchanged(conn, ep).await? {
+            return Ok(None);
+        }
         // The conditional write serializes reservations on SQLite and PostgreSQL.
         let changed = diesel::update(
             mioty_device::table
                 .find(eui)
                 .filter(mioty_device::attached.eq(true))
                 .filter(mioty_device::ep_class.eq("A"))
-                .filter(mioty_device::session_key.eq(&ep.session_key))
-                .filter(mioty_device::application_key.eq(&ep.application_key))
                 .filter(mioty_device::application_crypto.eq(ep.application_crypto))
                 .filter(mioty_device::attach_counter.eq(ep.attach_counter))
                 .filter(
@@ -374,6 +492,7 @@ pub struct Event {
     pub lease_until: DateTime<Utc>,
     pub kind: String,
     pub rx_key: Option<String>,
+    pub attempts: i32,
 }
 
 /// Commit acceptance and event together. A process crash cannot leave an
@@ -400,6 +519,9 @@ pub async fn accept_event_with_lease(
     let mut conn = get_async_db_conn().await?;
     write_transaction!(conn, bool, async |conn| {
         super::mioty_session::fence(conn, gateway_id, lease).await?;
+        if !keys_unchanged(conn, ep).await? {
+            return Ok(false);
+        }
         let changed = diesel::update(
             mioty_device::table
                 .find(ep.dev_eui)
@@ -411,8 +533,6 @@ pub async fn accept_event_with_lease(
                             .filter(device::is_disabled.eq(false)),
                     ),
                 )
-                .filter(mioty_device::session_key.eq(&ep.session_key))
-                .filter(mioty_device::application_key.eq(&ep.application_key))
                 .filter(mioty_device::application_crypto.eq(ep.application_crypto))
                 .filter(mioty_device::attach_counter.eq(ep.attach_counter))
                 .filter(mioty_device::attached.eq(true)),
@@ -478,14 +598,177 @@ pub async fn delete_event(id: fields::Uuid) -> Result<(), Error> {
     Ok(())
 }
 
+pub async fn set_event_payload(id: fields::Uuid, payload: &[u8]) -> Result<(), Error> {
+    diesel::update(mioty_event::table.find(id))
+        .set(mioty_event::payload.eq(payload))
+        .execute(&mut get_async_db_conn().await?)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_event_attempts(id: fields::Uuid, attempts: i32) -> Result<(), Error> {
+    diesel::update(mioty_event::table.find(id))
+        .set(mioty_event::attempts.eq(attempts))
+        .execute(&mut get_async_db_conn().await?)
+        .await?;
+    Ok(())
+}
+
 pub async fn for_tenant(tenant_id: fields::Uuid) -> Result<Vec<Endpoint>, Error> {
-    Ok(mioty_device::table
+    let rows: Vec<EndpointRow> = mioty_device::table
         .inner_join(device::table.inner_join(application::table))
         .select(mioty_device::all_columns)
         .filter(application::tenant_id.eq(tenant_id))
         .filter(device::is_disabled.eq(false))
         .load(&mut get_async_db_conn().await?)
-        .await?)
+        .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(open_row(row).await?);
+    }
+    Ok(out)
+}
+
+type KeyColumns = (EUI64, Vec<u8>, Vec<u8>, Vec<u8>);
+type RewriteFn<'a> = dyn Fn(EUI64, Column, &[u8]) -> anyhow::Result<Option<Vec<u8>>> + Sync + 'a;
+/// Maps a stored key value to its new stored value.
+pub type ResealFn<'a> = dyn Fn(EUI64, Column, &[u8]) -> anyhow::Result<Vec<u8>> + Sync + 'a;
+
+fn key_columns() -> (
+    mioty_device::dev_eui,
+    mioty_device::network_key,
+    mioty_device::application_key,
+    mioty_device::session_key,
+) {
+    (
+        mioty_device::dev_eui,
+        mioty_device::network_key,
+        mioty_device::application_key,
+        mioty_device::session_key,
+    )
+}
+
+/// Write `f(eui, column, stored)` to every key column where `f` returns
+/// Some, in the caller's transaction. Returns the number of rows changed.
+async fn rewrite_keys(conn: &mut super::DbConnection, f: &RewriteFn<'_>) -> Result<usize, Error> {
+    let query = mioty_device::table.select(key_columns());
+    #[cfg(feature = "postgres")]
+    let query = query.for_update();
+    let rows: Vec<KeyColumns> = query.load(conn).await?;
+    let mut changed = 0;
+    for (eui, network_key, application_key, session_key) in rows {
+        let network_key = f(eui, Column::Network, &network_key)?;
+        let application_key = f(eui, Column::Application, &application_key)?;
+        let session_key = f(eui, Column::Session, &session_key)?;
+        if network_key.is_none() && application_key.is_none() && session_key.is_none() {
+            continue;
+        }
+        let target = mioty_device::table.find(eui);
+        if let Some(v) = network_key {
+            diesel::update(target)
+                .set(mioty_device::network_key.eq(v))
+                .execute(conn)
+                .await?;
+        }
+        if let Some(v) = application_key {
+            diesel::update(target)
+                .set(mioty_device::application_key.eq(v))
+                .execute(conn)
+                .await?;
+        }
+        if let Some(v) = session_key {
+            diesel::update(target)
+                .set(mioty_device::session_key.eq(v))
+                .execute(conn)
+                .await?;
+        }
+        changed += 1;
+    }
+    Ok(changed)
+}
+
+/// Encrypt keys stored unencrypted (encryption enabled on an existing
+/// database). Returns the number of End Points changed.
+pub async fn seal_plaintext_keys() -> Result<usize, Error> {
+    let mut conn = get_async_db_conn().await?;
+    write_transaction!(conn, usize, async |conn| {
+        rewrite_keys(conn, &|eui, column, stored| {
+            if stored.is_empty() || keyring::is_sealed(stored) {
+                return Ok(None);
+            }
+            keyring::seal(eui, column, stored).map(Some)
+        })
+        .await
+    })
+    .await
+}
+
+/// Insert `key` as the only active data key and re-encrypt every key with
+/// `f`, in one transaction. Data keys older than `previous` are deleted; the
+/// previous one stays readable for instances that have not reloaded yet.
+pub async fn reseal_all_keys(
+    key: &super::mioty_key::DataKey,
+    previous: i32,
+    f: &ResealFn<'_>,
+) -> Result<usize, Error> {
+    use super::schema::mioty_data_key;
+    let mut conn = get_async_db_conn().await?;
+    write_transaction!(conn, usize, async |conn| {
+        diesel::update(mioty_data_key::table.filter(mioty_data_key::active.eq(true)))
+            .set(mioty_data_key::active.eq(false))
+            .execute(conn)
+            .await?;
+        diesel::insert_into(mioty_data_key::table)
+            .values(key)
+            .execute(conn)
+            .await?;
+        let changed = rewrite_keys(conn, &|eui, column, stored| {
+            if stored.is_empty() {
+                return Ok(None);
+            }
+            f(eui, column, stored).map(Some)
+        })
+        .await?;
+        diesel::delete(mioty_data_key::table.filter(mioty_data_key::id.lt(previous)))
+            .execute(conn)
+            .await?;
+        Ok(changed)
+    })
+    .await
+}
+
+/// How the End Point keys are stored.
+#[derive(Debug, Default, PartialEq)]
+pub struct KeyInventory {
+    pub end_points: usize,
+    /// End Points with at least one key stored unencrypted.
+    pub unencrypted: usize,
+    /// End Points with a key sealed by another than the active data key.
+    pub previous_data_key: usize,
+}
+
+pub async fn key_inventory(active_data_key: i32) -> Result<KeyInventory, Error> {
+    let rows: Vec<KeyColumns> = mioty_device::table
+        .select(key_columns())
+        .load(&mut get_async_db_conn().await?)
+        .await?;
+    let mut inv = KeyInventory {
+        end_points: rows.len(),
+        ..Default::default()
+    };
+    for (_, n, a, s) in &rows {
+        let keys = [n, a, s];
+        let values = keys.iter().filter(|v| !v.is_empty());
+        if values.clone().any(|v| !keyring::is_sealed(v)) {
+            inv.unencrypted += 1;
+        } else if values
+            .filter_map(|v| keyring::sealed_key_id(v))
+            .any(|id| id != active_data_key)
+        {
+            inv.previous_data_key += 1;
+        }
+    }
+    Ok(inv)
 }
 
 /// Inventory counts of one tenant for read-only status display.
@@ -688,6 +971,7 @@ pub(crate) mod tests {
             lease_until: Utc::now(),
             kind: "uplink".into(),
             rx_key: None,
+            attempts: 0,
         }
     }
 
@@ -936,5 +1220,156 @@ pub(crate) mod tests {
                 .count(),
             1
         );
+    }
+
+    async fn raw_keys(eui: EUI64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        mioty_device::table
+            .find(eui)
+            .select((
+                mioty_device::network_key,
+                mioty_device::application_key,
+                mioty_device::session_key,
+            ))
+            .first(&mut get_async_db_conn().await.unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn keys_are_encrypted_at_rest_and_rotated() {
+        let _guard = crate::test::prepare().await;
+        let (dev, plain_ep, gw) = fixture().await;
+        let loaded_plain = get(plain_ep.dev_eui).await.unwrap();
+        assert_eq!(raw_keys(dev.dev_eui).await.0, vec![1; 16]);
+
+        let dir = std::env::temp_dir().join(format!("cs-mioty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("master.key");
+        let conf = crate::config::Mioty {
+            master_key_file: file.display().to_string(),
+            ..Default::default()
+        };
+
+        // Enabling encryption generates the master key and seals stored keys.
+        keyring::setup(&conf).await.unwrap();
+        assert!(file.exists());
+        let (n, a, sk) = raw_keys(dev.dev_eui).await;
+        assert_eq!((n.len(), a.len(), sk.len()), (49, 0, 49));
+        assert_eq!(keyring::sealed_key_id(&n), Some(1));
+        let ep = get(dev.dev_eui).await.unwrap();
+        assert!(ep == plain_ep);
+        assert_eq!(ep.network_key, vec![1; 16]);
+        assert_eq!(
+            key_inventory(1).await.unwrap(),
+            KeyInventory {
+                end_points: 1,
+                unencrypted: 0,
+                previous_data_key: 0
+            }
+        );
+
+        // An End Point loaded before the keys were sealed is still accepted.
+        assert!(
+            accept_event(
+                &loaded_plain,
+                1,
+                gw.gateway_id,
+                &event(dev.application_id),
+                Utc::now()
+            )
+            .await
+            .unwrap()
+        );
+
+        // Data key rotation re-encrypts; earlier loaded End Points stay valid.
+        let (id, count) = keyring::rotate_data_key().await.unwrap();
+        assert_eq!((id, count), (2, 1));
+        let (n2, _, _) = raw_keys(dev.dev_eui).await;
+        assert_eq!(keyring::sealed_key_id(&n2), Some(2));
+        assert_ne!(n, n2);
+        assert!(
+            accept_event(
+                &ep,
+                2,
+                gw.gateway_id,
+                &event(dev.application_id),
+                Utc::now()
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(get(dev.dev_eui).await.unwrap().last_packet_counter, 2);
+        assert_eq!(key_inventory(2).await.unwrap().previous_data_key, 0);
+        assert_eq!(key_inventory(1).await.unwrap().previous_data_key, 1);
+
+        // A changed key is still detected after re-encryption.
+        let mut other = get(dev.dev_eui).await.unwrap();
+        other.session_key = vec![9; 16];
+        assert!(
+            !accept_event(
+                &other,
+                3,
+                gw.gateway_id,
+                &event(dev.application_id),
+                Utc::now()
+            )
+            .await
+            .unwrap()
+        );
+
+        // Settings updates seal new keys.
+        let mut changed = get(dev.dev_eui).await.unwrap();
+        changed.network_key = vec![7; 16];
+        update(&changed, dev.clone(), false, true).await.unwrap();
+        let updated = get(dev.dev_eui).await.unwrap();
+        assert_eq!(updated.network_key, vec![7; 16]);
+        assert_eq!(updated.session_key, vec![7; 16]);
+        assert_eq!(raw_keys(dev.dev_eui).await.2.len(), 49);
+
+        // Master key rotation keeps a backup and the file opens the database.
+        let (_, exported_fp) = keyring::export_master().unwrap();
+        let old_content = std::fs::read_to_string(&file).unwrap();
+        let (fp, backup) = keyring::rotate_master().await.unwrap();
+        assert_ne!(fp, exported_fp);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old_content);
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), old_content);
+        let (exported, fp2) = keyring::export_master().unwrap();
+        assert_eq!(fp, fp2);
+        assert_eq!(
+            exported.as_str(),
+            std::fs::read_to_string(&file).unwrap().trim()
+        );
+        assert!(!dir.join("master.key.new").exists());
+
+        // A restart with the rotated file decrypts the keys.
+        keyring::reset();
+        keyring::setup(&conf).await.unwrap();
+        assert_eq!(get(dev.dev_eui).await.unwrap().network_key, vec![7; 16]);
+
+        // The previous key file, a missing file or no configuration is refused.
+        std::fs::copy(&backup, &file).unwrap();
+        keyring::reset();
+        assert!(keyring::setup(&conf).await.is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(keyring::setup(&conf).await.is_err());
+        assert!(!file.exists());
+        assert!(keyring::setup(&Default::default()).await.is_err());
+        // Without the master key, sealed keys cannot be read.
+        assert!(get(dev.dev_eui).await.is_err());
+
+        // Restore from the export.
+        std::fs::write(
+            &file,
+            format!(
+                "{}
+",
+                exported.as_str()
+            ),
+        )
+        .unwrap();
+        keyring::setup(&conf).await.unwrap();
+        assert_eq!(get(dev.dev_eui).await.unwrap().network_key, vec![7; 16]);
+        keyring::reset();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

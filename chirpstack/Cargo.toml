@@ -7,6 +7,7 @@
   version.workspace = true
   authors.workspace = true
   edition.workspace = true
+  rust-version.workspace = true
   repository.workspace = true
 
 [dependencies]
@@ -15,7 +16,6 @@
 
   # Configuration
   serde.workspace = true
-  serde_yaml.workspace = true
   serde_json.workspace = true
   serde_urlencoded.workspace = true
   humantime-serde.workspace = true
@@ -31,6 +31,7 @@
   ] }
   diesel_migrations.workspace = true
   diesel-async.workspace = true
+  libsqlite3-sys = { workspace = true, optional = true }
   tokio-postgres = { workspace = true, optional = true }
   tokio-postgres-rustls = { workspace = true, optional = true }
   bigdecimal.workspace = true
@@ -67,8 +68,6 @@
   geohash.workspace = true
   gcp_auth.workspace = true
   lapin.workspace = true
-  tokio-executor-trait.workspace = true
-  tokio-reactor-trait.workspace = true
   rdkafka.workspace = true
   rdkafka-sys.workspace = true
 
@@ -119,7 +118,7 @@
   cmac.workspace = true
 
   # MQTT
-  rumqttc-next.workspace = true
+  rumqttc.workspace = true
   hex.workspace = true
 
   # Codecs
@@ -130,9 +129,10 @@
   chrono.workspace = true
   async-trait.workspace = true
   aes.workspace = true
+  aes-gcm.workspace = true
+  zeroize.workspace = true
   rand.workspace = true
   base64.workspace = true
-  async-recursion.workspace = true
   regex.workspace = true
   petgraph.workspace = true
   prometheus-client.workspace = true
@@ -165,6 +165,7 @@
     "lrwn/sqlite",
     "diesel-async/sync-connection-wrapper",
     "diesel-async/sqlite",
+    "libsqlite3-sys",
   ]
   test-all-integrations = [
     "test-integration-amqp",

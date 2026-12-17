@@ -22,6 +22,7 @@ pub trait GatewayBackend {
         &self,
         gw_conf: &chirpstack_api::gw::GatewayConfiguration,
     ) -> Result<()>;
+    async fn send_mesh_command(&self, cmd: &chirpstack_api::gw::MeshCommand) -> Result<()>;
 }
 
 pub async fn setup() -> Result<()> {
@@ -85,6 +86,23 @@ pub async fn send_configuration(
     })?;
 
     b.send_configuration(gw_conf).await?;
+
+    Ok(())
+}
+
+pub async fn send_mesh_command(
+    region_config_id: &str,
+    cmd: &chirpstack_api::gw::MeshCommand,
+) -> Result<()> {
+    let b_r = BACKENDS.read().await;
+    let b = b_r.get(region_config_id).ok_or_else(|| {
+        anyhow!(
+            "region_config_id '{}' does not exist in BACKENDS",
+            region_config_id
+        )
+    })?;
+
+    b.send_mesh_command(cmd).await?;
 
     Ok(())
 }

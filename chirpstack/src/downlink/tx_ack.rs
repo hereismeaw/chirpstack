@@ -843,40 +843,22 @@ impl TxAck {
 
     fn is_multicast_downlink(&self) -> bool {
         let df = self.downlink_frame.as_ref().unwrap();
-        if !df.multicast_group_id.is_empty() && !df.multicast_group_queue_item_id.is_empty() {
-            return true;
-        }
-        false
+        !df.multicast_group_id.is_empty() && !df.multicast_group_queue_item_id.is_empty()
     }
 
     fn is_unconfirmed_downlink(&self) -> bool {
-        if self.phy_payload.as_ref().unwrap().mhdr.f_type == lrwn::FType::UnconfirmedDataDown {
-            return true;
-        }
-        false
+        self.phy_payload.as_ref().unwrap().mhdr.f_type == lrwn::FType::UnconfirmedDataDown
     }
 
     fn is_unconfirmed_downlink_relayed(&self) -> bool {
-        if self.phy_payload_relayed.as_ref().unwrap().mhdr.f_type
-            == lrwn::FType::UnconfirmedDataDown
-        {
-            return true;
-        }
-        false
+        self.phy_payload_relayed.as_ref().unwrap().mhdr.f_type == lrwn::FType::UnconfirmedDataDown
     }
 
     fn is_confirmed_downlink(&self) -> bool {
-        if self.phy_payload.as_ref().unwrap().mhdr.f_type == lrwn::FType::ConfirmedDataDown {
-            return true;
-        }
-        false
+        self.phy_payload.as_ref().unwrap().mhdr.f_type == lrwn::FType::ConfirmedDataDown
     }
 
     fn is_confirmed_downlink_relayed(&self) -> bool {
-        if self.phy_payload_relayed.as_ref().unwrap().mhdr.f_type == lrwn::FType::ConfirmedDataDown
-        {
-            return true;
-        }
-        false
+        self.phy_payload_relayed.as_ref().unwrap().mhdr.f_type == lrwn::FType::ConfirmedDataDown
     }
 }

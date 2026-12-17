@@ -10,11 +10,12 @@
   ]
 
   [workspace.package]
-    version = "4.20.1-test.2"
+    version = "4.20.2"
     homepage = "https://www.chirpstack.io"
     license = "MIT"
     authors = ["Orne Brocaar <info@brocaar.com>"]
     edition = "2024"
+    rust-version = "1.100"
     repository = "https://github.com/chirpstack/chirpstack"
 
   [workspace.dependencies]
@@ -23,7 +24,6 @@
     base64 = "0.23"
     serde = { version = "1.0", features = ["derive"] }
     serde_json = "1.0"
-    serde_yaml = "0.9"
     urlencoding = "2.1"
     serde_urlencoded = "0.7"
     humantime-serde = "1.1"
@@ -38,13 +38,15 @@
     # Crypto
     cmac = "0.8"
     aes = "0.9"
+    aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+    zeroize = "1.8"
     rand = "0.10"
     getrandom = "0.4"
     aes-kw = "0.3"
     hmac = "0.13"
     sha2 = "0.11"
     pbkdf2 = { version = "0.13", features = ["phc", "getrandom"] }
-    jsonwebtoken = { version = "11.0", features = ["rust_crypto"] }
+    jsonwebtoken = { version = "12.0", features = ["rust_crypto"] }
     rustls = { version = "0.23", default-features = false, features = [
       "logging",
       "std",
@@ -55,7 +57,7 @@
     rustls-pemfile = "2.2"
     pem = "4.0"
     x509-parser = "0.18"
-    rsa = "0.9"
+    rsa = "0.10"
     p256 = { version = "0.14" }
     rcgen = { version = "0.14", features = ["x509-parser"] }
     oauth2 = "5.0.0"
@@ -70,6 +72,7 @@
       "deadpool",
       "async-connection-wrapper",
     ] }
+    libsqlite3-sys = { version = "0.38", features = ["bundled"] }
     tokio-postgres = { version = "0.7" }
     tokio-postgres-rustls = { version = "0.14" }
     bigdecimal = "0.4"
@@ -91,7 +94,7 @@
     # Logging
     tracing = "0.1"
     tracing-subscriber = { version = "0.3", features = ["fmt", "ansi", "json"] }
-    prometheus-client = "0.25"
+    prometheus-client = "0.26"
 
     # HTTP
     reqwest = { version = "0.12", features = [
@@ -110,13 +113,10 @@
 
     # Async
     tokio = { version = "1.53", features = ["macros"] }
-    tokio-executor-trait = "3.1"
-    tokio-reactor-trait = "4.1"
     tokio-stream = "0.1"
     futures = "0.3"
     futures-util = "0.3"
     async-trait = "0.1"
-    async-recursion = "1.2"
 
     # Testing
     httpmock = "0.9"
@@ -143,7 +143,7 @@
     # Utilities
     validator = { version = "0.21", features = ["derive"] }
     aws-sign-v4 = "0.3"
-    gcp_auth = "0.12"
+    gcp_auth = "0.13"
     rust-embed = "8.11"
     mime_guess = "2.0"
     rquickjs = { version = "0.14", features = [
@@ -168,15 +168,14 @@
       "rustls--ring",
       "rustls-native-certs",
     ] }
-    rdkafka = { version = "0.38", default-features = false, features = [
+    rdkafka = { version = "0.40", default-features = false, features = [
       "tokio",
       "cmake-build",
     ] }
-    # Needed until this issue has been solved: https://github.com/fede1024/rust-rdkafka/issues/829
-    rdkafka-sys = { version = "~4.9.0", default-features = false }
-    rumqttc-next = { version = "0.34", default-features = false, features = [
+    rdkafka-sys = { version = "4.11", default-features = false }
+    rumqttc = { version = "0.25", default-features = false, features = [
       "url",
-      "use-rustls-ring",
+      "use-rustls-no-provider",
     ] }
 
 
@@ -184,3 +183,10 @@
   opt-level = 'z'
   lto = true
   codegen-units = 1
+
+# Speed-optimised release build (larger binary). Used by the release-native and
+# release-amd64-v3/v4 targets in chirpstack/Makefile; `release` stays size-optimised
+# for the portable packages.
+[profile.release-perf]
+  inherits = "release"
+  opt-level = 3

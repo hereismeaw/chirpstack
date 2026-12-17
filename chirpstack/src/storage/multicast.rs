@@ -904,7 +904,7 @@ pub mod test {
                 filters: Filters {
                     tenant_id: None,
                     application_id: None,
-                    dev_eui: Some(d.dev_eui.into()),
+                    dev_eui: Some(d.dev_eui),
                     search: None,
                 },
                 groups: vec![&mg],

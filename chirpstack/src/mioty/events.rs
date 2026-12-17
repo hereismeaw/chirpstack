@@ -13,6 +13,9 @@ use crate::{
     storage::{self, device, gateway, mioty},
 };
 
+/// Failures before an undecodable or undeliverable event is dropped.
+const MAX_DELIVERY_ATTEMPTS: i32 = 8;
+
 pub fn start_outbox() {
     tokio::spawn(async {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -34,17 +37,11 @@ pub(super) async fn deliver_events() -> Result<()> {
         // than the SQL lease. One bad event must not stop the rest of the batch.
         match tokio::time::timeout(Duration::from_secs(30), deliver(&event)).await {
             Ok(Ok(())) => {
-                super::metrics::event_delivery(&event.kind, true);
+                super::metrics::event_delivery(&event.kind, super::metrics::Delivery::Delivered);
                 mioty::delete_event(event.id).await?
             }
-            Ok(Err(err)) => {
-                super::metrics::event_delivery(&event.kind, false);
-                tracing::warn!(event_id = %event.id, kind = %event.kind, error = %format!("{err:#}"), "MIOTY event delivery failed; event retained")
-            }
-            Err(_) => {
-                super::metrics::event_delivery(&event.kind, false);
-                tracing::warn!(event_id = %event.id, kind = %event.kind, "MIOTY event delivery timed out; event retained")
-            }
+            Ok(Err(err)) => note_failure(&event, &format!("{err:#}")).await?,
+            Err(_) => note_failure(&event, "timed out").await?,
         }
     }
     Ok(())
@@ -56,25 +53,9 @@ async fn deliver(event: &mioty::Event) -> Result<()> {
     match event.kind.as_str() {
         "uplink" => {
             let mut payload = events::UplinkEvent::decode(event.payload.as_slice())?;
-            // Store the RX key with the event rather than looking up a device's
-            // current session, which can change before a delayed event is sent.
-            if let Some(key) = &event.rx_key {
-                let aggregate: Result<Vec<gw::UplinkRxInfo>> = async {
-                    let mut redis = storage::get_async_redis_conn().await?;
-                    let values: Vec<String> =
-                        redis::cmd("HVALS").arg(key).query_async(&mut redis).await?;
-                    values
-                        .into_iter()
-                        .map(|value| Ok(serde_json::from_str(&value)?))
-                        .collect()
-                }
-                .await;
-                if let Ok(rx) = aggregate
-                    && !rx.is_empty()
-                {
-                    payload.rx_info = rx;
-                }
-            }
+            // The Redis aggregate expires. Keep the merged gateways on the row
+            // so a later retry still reports every reception.
+            store_aggregated_rx(event, &mut payload).await?;
             integration::_uplink_event(application_id, &vars, &payload).await
         }
         "txack" => {
@@ -95,6 +76,90 @@ async fn deliver(event: &mioty::Event) -> Result<()> {
         }
         _ => anyhow::bail!("unsupported MIOTY outbox event kind"),
     }
+}
+
+async fn note_failure(event: &mioty::Event, err: &str) -> Result<()> {
+    let next = event.attempts.saturating_add(1);
+    if next >= MAX_DELIVERY_ATTEMPTS {
+        super::metrics::event_delivery(&event.kind, super::metrics::Delivery::Dead);
+        tracing::error!(
+            event_id = %event.id,
+            kind = %event.kind,
+            attempts = next,
+            error = %err,
+            "MIOTY event dropped after repeated delivery failures"
+        );
+        mioty::delete_event(event.id).await?;
+    } else {
+        super::metrics::event_delivery(&event.kind, super::metrics::Delivery::Failed);
+        tracing::warn!(
+            event_id = %event.id,
+            kind = %event.kind,
+            attempt = next,
+            error = %err,
+            "MIOTY event delivery failed; event retained"
+        );
+        mioty::set_event_attempts(event.id, next).await?;
+    }
+    Ok(())
+}
+
+async fn store_aggregated_rx(
+    event: &mioty::Event,
+    payload: &mut events::UplinkEvent,
+) -> Result<()> {
+    let Some(key) = &event.rx_key else {
+        return Ok(());
+    };
+    let mut rx = {
+        let mut redis = match storage::get_async_redis_conn().await {
+            Ok(redis) => redis,
+            Err(err) => {
+                tracing::warn!(
+                    event_id = %event.id,
+                    error = %err,
+                    "MIOTY rx aggregate unavailable; using stored rx_info"
+                );
+                return Ok(());
+            }
+        };
+        let values: Vec<String> = match redis::cmd("HVALS").arg(key).query_async(&mut redis).await {
+            Ok(values) => values,
+            Err(err) => {
+                tracing::warn!(
+                    event_id = %event.id,
+                    error = %err,
+                    "MIOTY rx aggregate unavailable; using stored rx_info"
+                );
+                return Ok(());
+            }
+        };
+        let mut rx: Vec<gw::UplinkRxInfo> = Vec::with_capacity(values.len());
+        for value in values {
+            match serde_json::from_str(&value) {
+                Ok(item) => rx.push(item),
+                Err(err) => {
+                    tracing::warn!(
+                        event_id = %event.id,
+                        error = %err,
+                        "MIOTY rx aggregate is unreadable; using stored rx_info"
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        rx
+    };
+    if rx.is_empty() {
+        return Ok(());
+    }
+    rx.sort_by(|a, b| a.gateway_id.cmp(&b.gateway_id));
+    if rx == payload.rx_info {
+        return Ok(());
+    }
+    payload.rx_info = rx;
+    mioty::set_event_payload(event.id, &payload.encode_to_vec()).await?;
+    Ok(())
 }
 
 /// Record a verified gateway result together with its queue transition.
@@ -170,6 +235,7 @@ pub async fn downlink_result(
             lease_until: now,
             kind: kind.into(),
             rx_key: None,
+            attempts: 0,
         },
         lease,
     )
@@ -182,6 +248,7 @@ mod tests {
     use super::*;
     use diesel::prelude::*;
     use diesel_async::RunQueryDsl;
+    use prost::Message;
     use storage::schema::mioty_event;
 
     #[tokio::test]
@@ -203,6 +270,7 @@ mod tests {
             lease_until: Utc::now(),
             kind: "txack".into(),
             rx_key: None,
+            attempts: 0,
         };
         let good = mioty::Event {
             id: Uuid::new_v4().into(),
@@ -232,6 +300,7 @@ mod tests {
             .unwrap();
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].id, bad.id);
+        assert_eq!(retained[0].attempts, 1);
         assert!(retained[0].lease_until > Utc::now());
         // Make the retained event deliverable and expire its lease, simulating
         // recovery by a new worker after the previous attempt failed.
@@ -269,6 +338,7 @@ mod tests {
             lease_until: now,
             kind: "uplink".into(),
             rx_key: None,
+            attempts: 0,
         };
         mioty::accept_event(&ep, 1, gw.gateway_id, &accepted, now)
             .await
@@ -307,5 +377,131 @@ mod tests {
         assert_eq!(logs[0].context["queue_item_id"], qi.id.to_string());
         assert_eq!(logs[0].context["result"], "expired");
         assert!(logs[0].context.contains_key("event_id"));
+    }
+
+    #[tokio::test]
+    async fn undecodable_event_is_dropped_at_the_retry_limit() {
+        let _guard = crate::test::prepare().await;
+        let (dev, _, gw) = mioty::tests::fixture().await;
+        let txack = events::TxAckEvent {
+            queue_item_id: Uuid::new_v4().to_string(),
+            gateway_id: gw.gateway_id.to_string(),
+            device_info: Some(uplink::device_info(&dev).await.unwrap()),
+            ..Default::default()
+        };
+        let bad = mioty::Event {
+            id: Uuid::new_v4().into(),
+            application_id: dev.application_id,
+            payload: vec![255],
+            variables: "{}".into(),
+            ready_at: Utc::now(),
+            lease_until: Utc::now(),
+            kind: "txack".into(),
+            rx_key: None,
+            attempts: MAX_DELIVERY_ATTEMPTS - 1,
+        };
+        let good = mioty::Event {
+            id: Uuid::new_v4().into(),
+            payload: txack.encode_to_vec(),
+            attempts: 0,
+            ..bad.clone()
+        };
+        let mut conn = storage::get_async_db_conn().await.unwrap();
+        diesel::insert_into(mioty_event::table)
+            .values(&bad)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(mioty_event::table)
+            .values(&good)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
+        deliver_events().await.unwrap();
+        assert_eq!(integration::mock::get_txack_events().await, vec![txack]);
+        assert!(
+            mioty_event::table
+                .load::<mioty::Event>(&mut storage::get_async_db_conn().await.unwrap())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn aggregated_rx_survives_redis_expiry() {
+        let _guard = crate::test::prepare().await;
+        let (dev, _, _) = mioty::tests::fixture().await;
+        let first = gw::UplinkRxInfo {
+            gateway_id: "bb".into(),
+            rssi: -40,
+            ..Default::default()
+        };
+        let second = gw::UplinkRxInfo {
+            gateway_id: "aa".into(),
+            rssi: -55,
+            ..Default::default()
+        };
+        let stored = events::UplinkEvent {
+            rx_info: vec![first.clone()],
+            ..Default::default()
+        };
+        let key = storage::redis_key("mioty:rx:test:aggregate".into());
+        let event = mioty::Event {
+            id: Uuid::new_v4().into(),
+            application_id: dev.application_id,
+            payload: stored.encode_to_vec(),
+            variables: "{}".into(),
+            ready_at: Utc::now(),
+            lease_until: Utc::now(),
+            kind: "uplink".into(),
+            rx_key: Some(key.clone()),
+            attempts: 0,
+        };
+        diesel::insert_into(mioty_event::table)
+            .values(&event)
+            .execute(&mut storage::get_async_db_conn().await.unwrap())
+            .await
+            .unwrap();
+        let mut redis = storage::get_async_redis_conn().await.unwrap();
+        let _: () = redis::pipe()
+            .hset(&key, "bb", serde_json::to_string(&first).unwrap())
+            .ignore()
+            .hset(&key, "aa", serde_json::to_string(&second).unwrap())
+            .ignore()
+            .query_async(&mut redis)
+            .await
+            .unwrap();
+        drop(redis);
+        let mut payload = stored;
+        store_aggregated_rx(&event, &mut payload).await.unwrap();
+        let rows: Vec<mioty::Event> = mioty_event::table
+            .filter(mioty_event::id.eq(event.id))
+            .load(&mut storage::get_async_db_conn().await.unwrap())
+            .await
+            .unwrap();
+        let saved = events::UplinkEvent::decode(rows[0].payload.as_slice()).unwrap();
+        let ids: Vec<_> = saved
+            .rx_info
+            .iter()
+            .map(|rx| rx.gateway_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["aa", "bb"]);
+        let mut redis = storage::get_async_redis_conn().await.unwrap();
+        let _: () = redis::cmd("DEL")
+            .arg(&key)
+            .query_async(&mut redis)
+            .await
+            .unwrap();
+        drop(redis);
+        deliver_events().await.unwrap();
+        let sent = integration::mock::get_uplink_event().await.unwrap();
+        let ids: Vec<_> = sent
+            .rx_info
+            .iter()
+            .map(|rx| rx.gateway_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["aa", "bb"]);
     }
 }

@@ -1,6 +1,7 @@
 import { notification } from "antd";
 import { EventEmitter } from "events";
 import { GatewayServiceClient } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_grpc_web_pb";
+import * as google_protobuf_empty_pb from "google-protobuf/google/protobuf/empty_pb";
 import type {
   CreateGatewayRequest,
   GetGatewayRequest,
@@ -21,11 +22,18 @@ import type {
   ListRelayGatewaysResponse,
   UpdateRelayGatewayRequest,
   DeleteRelayGatewayRequest,
+  SendRelayGatewayCommandRequest,
+  ListRelayGatewayEventsRequest,
+  ListRelayGatewayEventsResponse,
   GetMiotyRfConfigRequest,
   GetMiotyRfConfigResponse,
   UpdateMiotyRfConfigRequest,
   GetMiotyServiceCenterRequest,
   GetMiotyServiceCenterResponse,
+  GetMiotyKeyStatusResponse,
+  RotateMiotyMasterKeyResponse,
+  ExportMiotyMasterKeyResponse,
+  RotateMiotyDataKeyResponse,
 } from "@chirpstack/chirpstack-api-grpc-web/api/gateway_pb";
 
 import type { RpcError } from "grpc-web";
@@ -188,6 +196,36 @@ class GatewayStore extends EventEmitter {
     });
   };
 
+  sendRelayGatewayCommand = (req: SendRelayGatewayCommandRequest, callbackFunc: () => void) => {
+    this.client.sendRelayGatewayCommand(req, SessionStore.getMetadata(), err => {
+      if (err !== null) {
+        HandleError(err);
+        return;
+      }
+
+      notification.success({
+        title: "Mesh command sent",
+        duration: 3,
+      });
+
+      callbackFunc();
+    });
+  };
+
+  listRelayGatewayEvents = (
+    req: ListRelayGatewayEventsRequest,
+    callbackFunc: (resp: ListRelayGatewayEventsResponse) => void,
+  ) => {
+    this.client.listRelayGatewayEvents(req, SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        return;
+      }
+
+      callbackFunc(resp);
+    });
+  };
+
   deleteRelayGateway = (req: DeleteRelayGatewayRequest, callbackFunc: () => void) => {
     this.client.deleteRelayGateway(req, SessionStore.getMetadata(), err => {
       if (err !== null) {
@@ -240,6 +278,63 @@ class GatewayStore extends EventEmitter {
         return;
       }
 
+      callbackFunc(resp);
+    });
+  };
+
+  // Encryption at rest of the mioty End Point keys (global administrators).
+  getMiotyKeyStatus = (
+    callbackFunc: (resp: GetMiotyKeyStatusResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.getMiotyKeyStatus(new google_protobuf_empty_pb.Empty(), SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        errorFunc?.(err);
+        return;
+      }
+      callbackFunc(resp);
+    });
+  };
+
+  rotateMiotyMasterKey = (
+    callbackFunc: (resp: RotateMiotyMasterKeyResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.rotateMiotyMasterKey(new google_protobuf_empty_pb.Empty(), SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        errorFunc?.(err);
+        return;
+      }
+      callbackFunc(resp);
+    });
+  };
+
+  exportMiotyMasterKey = (
+    callbackFunc: (resp: ExportMiotyMasterKeyResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.exportMiotyMasterKey(new google_protobuf_empty_pb.Empty(), SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        errorFunc?.(err);
+        return;
+      }
+      callbackFunc(resp);
+    });
+  };
+
+  rotateMiotyDataKey = (
+    callbackFunc: (resp: RotateMiotyDataKeyResponse) => void,
+    errorFunc?: (err: RpcError) => void,
+  ) => {
+    this.client.rotateMiotyDataKey(new google_protobuf_empty_pb.Empty(), SessionStore.getMetadata(), (err, resp) => {
+      if (err !== null) {
+        HandleError(err);
+        errorFunc?.(err);
+        return;
+      }
       callbackFunc(resp);
     });
   };

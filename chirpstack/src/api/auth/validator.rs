@@ -9,10 +9,11 @@ use uuid::Uuid;
 
 use super::error::Error;
 use crate::api::auth::AuthID;
+use crate::api::oidc;
 use crate::helpers::errors::PrintFullError;
 use crate::storage::schema::{
     api_key, application, device, device_profile, fuota_deployment, gateway, multicast_group,
-    tenant, tenant_user, tenant_user_application, tenant_user_device_profile, user,
+    tenant_user, tenant_user_application, tenant_user_device_profile, user,
 };
 use crate::storage::{fields, get_async_db_conn};
 
@@ -39,6 +40,20 @@ impl RequestValidator {
         auth_validator: impl Validator + Sync,
     ) -> Result<(), Status> {
         let id = ext.get::<AuthID>().unwrap();
+
+        if let (AuthID::User(user_id), Some(session)) = (id, ext.get::<oidc::Session>()) {
+            match oidc::is_logged_out(user_id, session).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Err(Status::unauthenticated("OIDC session has been logged out"));
+                }
+                Err(e) => {
+                    error!(error = %e.full(), "Validate OIDC session error");
+                    return Err(Status::internal(""));
+                }
+            }
+        }
+
         auth_validator.validate(id).await?;
 
         Ok(())
@@ -194,14 +209,25 @@ impl Validator for ValidateUsersAccess {
     }
 
     async fn validate_key(&self, id: &Uuid) -> Result<i64, Error> {
-        // admin api key
-        let count = api_key::dsl::api_key
+        let mut q = api_key::dsl::api_key
             .select(dsl::count_star())
             .find(fields::Uuid::from(id))
             .filter(api_key::dsl::is_admin.eq(true))
-            .first(&mut get_async_db_conn().await?)
-            .await?;
-        Ok(count)
+            .into_boxed();
+
+        match self.flag {
+            // read-only operation: any admin api key is allowed
+            Flag::List => {}
+            // write operation: require a non-read-only admin api key
+            Flag::Create => {
+                q = q.filter(api_key::dsl::is_read_only.eq(false));
+            }
+            _ => {
+                return Ok(0);
+            }
+        }
+
+        Ok(q.first(&mut get_async_db_conn().await?).await?)
     }
 }
 
